@@ -2570,10 +2570,11 @@ function updatePigeon(k, dt) {
     return;
   }
   // pick something to aim at: a walker or a moving car nearby
-  if (!k.target || k.t < -6 || (k.target.state === 'ragdoll') || (k.target.kind === 'car' && !cars.includes(k.target))) {
+  if (!k.target || k.retarget || (k.target.state === 'ragdoll') || (k.target.kind === 'car' && !cars.includes(k.target))) {
     // mostly people (they're slow and easy to hit); sometimes a windshield
-    const ppl = peds.filter(q => q.active && q.state !== 'ragdoll' && !q.rider && Math.hypot(q.pos.x - P.x, q.pos.z - P.z) < 26);
-    const cs = cars.filter(c => c.state === 'drive' && Math.hypot(c.body.position.x - P.x, c.body.position.z - P.z) < 26);
+    k.retarget = false; k.hits = k.hits || new Set();
+    const ppl = peds.filter(q => q.active && q.state !== 'ragdoll' && !q.rider && !k.hits.has(q) && Math.hypot(q.pos.x - P.x, q.pos.z - P.z) < 26);
+    const cs = cars.filter(c => c.state === 'drive' && !k.hits.has(c) && Math.hypot(c.body.position.x - P.x, c.body.position.z - P.z) < 26);
     const pool = (Math.random() < 0.7 && ppl.length) || !cs.length ? ppl : cs;
     k.target = pool.length ? pick(pool) : null; k.t = rand(0.8, 1.6);
   }
@@ -2607,6 +2608,7 @@ function updatePoops(dt) {
       if (Math.abs(l.x) < c.hw && Math.abs(l.z) < c.hl && l.y < c.top + 0.1 && l.y > -c.hh) hit = c;
     }
     if (hit) {
+      if (D.by) { D.by.retarget = true; D.by.hits && D.by.hits.add(hit); }
       if (hit.state === 'drive') { give(hit, D.cause); hit.blind = 1.6; hit.blindDrift = rand(-1, 1); hornAt(hit); carSay(hit, pick(['MY WINDSHIELD!', 'UGH!', 'I CAN\'T SEE!']), true); }
       if (hit.cause) charge(hit.id + 'p', 'vehicle', `${hit.name} — bird on the windshield`, 120, hit.cause, P.clone());
       D.mesh.visible = false; poops.splice(i, 1); continue;
@@ -2615,7 +2617,7 @@ function updatePoops(dt) {
       if (!q.active || q.state === 'ragdoll') continue;
       if (Math.hypot(q.pos.x - P.x, q.pos.z - P.z) < 0.55 && P.y < q.pos.y + 1.95 && P.y > q.pos.y + 0.9) { hit = q; break; }
     }
-    if (hit) { hit.lastStartle = -9; startle(hit, { x: P.x, z: P.z, cause: D.cause }, 34, true, 'pooped on by a pigeon'); say(hit, pick(['EWWW!', 'NOOO', 'ON MY HAIR?!', 'DISGUSTING']), true); D.mesh.visible = false; poops.splice(i, 1); continue; }
+    if (hit) { if (D.by) { D.by.retarget = true; D.by.hits && D.by.hits.add(hit); } hit.lastStartle = -9; startle(hit, { x: P.x, z: P.z, cause: D.cause }, 34, true, 'pooped on by a pigeon'); say(hit, pick(['EWWW!', 'NOOO', 'ON MY HAIR?!', 'DISGUSTING']), true); D.mesh.visible = false; poops.splice(i, 1); continue; }
     if (P.y < (inRoad(P.x, P.z) ? 0.02 : 0.17)) { D.mesh.scale.set(1.6, 0.15, 1.6); P.y = inRoad(P.x, P.z) ? 0.02 : 0.17; poops.splice(i, 1); }
   }
 }
