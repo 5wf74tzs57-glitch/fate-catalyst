@@ -221,7 +221,7 @@ button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
     <p class="lede">You don't cause disasters. You start them. One busy intersection, one afternoon, and a pocket full of small, terrible ideas.</p>
     <ol>
       <li><span>1</span><div><b>Recon.</b> Watch the traffic lights. Tap or hover people to read their day. Two of them are at their breaking point, and anything that happens to them doubles the damage they cause.</div></li>
-      <li><span>2</span><div><b>Plant catalysts.</b> You have 100 Fate. A thumbtack costs 5, lightning costs 50. Cheap causes with long chain reactions score best.</div></li>
+      <li><span>2</span><div><b>Plant catalysts.</b> You have 100 Fate. A plastic bag costs 5, lightning costs 50. Cheap causes with long chain reactions score best.</div></li>
       <li><span>3</span><div><b>Release.</b> You get 45 seconds of consequences, then the replay and an itemized insurance claim.</div></li>
     </ol>
     <button class="cta" id="begin">Begin recon</button>
@@ -349,7 +349,9 @@ function vcMesh(geo, mat = VC, shadow = true) { const m = new THREE.Mesh(geo, ma
 
 /* ================= physics ================= */
 const world = new CANNON.World({ gravity: new CANNON.Vec3(0, -9.82, 0) });
-world.broadphase = new CANNON.SAPBroadphase(world);
+// Every-pair broadphase. cannon-es's sweep-and-prune silently skipped real collisions here (a ball flew through a tree
+// trunk) because of this city's mix of huge sidewalk slabs and small bodies; checking every pair is just as fast at this size.
+world.broadphase = new CANNON.NaiveBroadphase();
 world.allowSleep = true;
 world.solver.iterations = 10;
 world.defaultContactMaterial.friction = 0.35;
@@ -455,7 +457,7 @@ function facadeTex(wall) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping; t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }
-const BBS = [], BLDG_BOXES = [];
+const BBS = [], BLDG_BOXES = [], TREES = [];
 const SHOPS = ["Sal's Deli", 'Gift Emporium', 'Phone Repair', 'Noodle King', 'Sneaker Vault', 'Lucky Nails', 'Bagel Bros', 'Discount Electronics', 'Souvenirs 4 U', 'Corner Pharmacy', 'Pizza by the Slice', 'Savings Bank', 'Flower Mart', 'Comic Cellar', 'Juice Bar', 'Hat World'];
 const BILLBOARDS = [
   ['FIZZ! COLA', '#e63946', '#fff'], ['MEGA SALE 70%', '#ffb703', '#1d1d1d'], ['NOODLE KING', '#1d3557', '#ffd166'],
@@ -564,7 +566,7 @@ function billboardTex([text, bg, fg]) {
       tr.push(IC(0.95, 0, pick(['#6cbf5c', '#4f9a4a']), x + 0.4, 4.3, z - 0.2));
       tr.push(B(1.4, 0.08, 1.4, '#6d5a45', x, 0.16, z));
       const b = new CANNON.Body({ type: CANNON.Body.STATIC, shape: new CANNON.Cylinder(0.25, 0.25, 3, 6) });
-      b.position.set(x, 1.5, z); b.ent = { kind: 'tree', id: 't' + (++uid) }; world.addBody(b);
+      b.position.set(x, 1.5, z); b.ent = { kind: 'tree', id: 't' + (++uid), x, z }; world.addBody(b); TREES.push(b.ent);
     }
   }
   scene.add(vcMesh(merge(tr)));
@@ -849,7 +851,8 @@ const CAR_TYPES = {
   taxi: { hw: 0.95, hh: 0.55, hl: 2.15, mass: 1300, value: 32000, label: 'Taxi', colors: ['#f6c026'] },
   suv: { hw: 1.0, hh: 0.65, hl: 2.35, mass: 2100, value: 46000, label: 'SUV', colors: ['#111111', '#f1f1f1', '#3d5a80', '#6b705c', '#9d0208'] },
   van: { hw: 1.05, hh: 1.15, hl: 3.1, mass: 3200, value: 52000, label: 'Delivery van', colors: ['#f4f4f4', '#d9480f', '#2b59c3'] },
-  logtruck: { hw: 1.2, hh: 0.6, hl: 4.6, mass: 9000, value: 140000, label: 'Log truck', colors: ['#2a6f97', '#bc4749', '#386641'] }
+  logtruck: { hw: 1.2, hh: 0.6, hl: 4.6, mass: 9000, value: 140000, label: 'Log truck', colors: ['#2a6f97', '#bc4749', '#386641'] },
+  bus: { hw: 1.3, hh: 1.5, hl: 5.6, mass: 14000, value: 480000, label: 'City bus', colors: ['#1d6fb8'] }
 };
 const CNAME = { '#c1121f': 'red', '#1d4e89': 'blue', '#ededed': 'white', '#2a2a2a': 'black', '#7a8b99': 'gray', '#3a7d44': 'green', '#e76f51': 'orange', '#8d99ae': 'silver', '#111111': 'black', '#f1f1f1': 'white', '#3d5a80': 'navy', '#6b705c': 'olive', '#9d0208': 'maroon', '#f4f4f4': 'white', '#d9480f': 'orange', '#2b59c3': 'blue', '#2a6f97': 'blue', '#bc4749': 'red', '#386641': 'green' };
 const geoCache = new Map();
@@ -886,6 +889,11 @@ function proceduralCarGeo(type, color) {
     g.push(B(2.12, 0.3, 4.0, color === '#f4f4f4' ? '#d9480f' : color, 0, 1.25, -0.8));
     for (const s of [-1, 1]) g.push(B(0.3, 0.14, 0.06, '#fff4cf', s * 0.65, 0.8, 3.11));
     wheels(g, 0.42, 0.92, [2.2, -1.9]);
+  } else if (type === 'bus') {
+    g.push(B(2.6, 2.5, 11.2, color, 0, 1.6, 0), B(2.62, 0.75, 9.6, gl, 0, 2.15, -0.4), B(2.4, 1.0, 0.08, gl, 0, 2.1, 5.61), B(2.62, 0.18, 11.2, '#f1f1f1', 0, 1.35, 0),
+      B(1.6, 0.32, 0.06, '#ffb703', 0, 2.75, 5.62), B(2.64, 0.12, 11.24, '#0b3b66', 0, 0.45, 0));
+    for (const s2 of [-1, 1]) g.push(B(0.36, 0.18, 0.06, '#fff4cf', s2 * 0.85, 0.85, 5.62), B(0.36, 0.18, 0.06, '#e02424', s2 * 0.85, 0.95, -5.62));
+    wheels(g, 0.5, 1.15, [3.8, -3.6]);
   } else if (type === 'logtruck') {
     g.push(B(2.3, 1.7, 2.0, color, 0, 1.45, 3.5));
     g.push(B(2.2, 0.6, 0.08, gl, 0, 1.95, 4.51));
@@ -917,11 +925,12 @@ const CABINS = { sedan: [0.86, 0.25, 1.1, 0.63, -0.25], taxi: [0.86, 0.25, 1.1, 
 function pickPersona(type) {
   const r = Math.random();
   if (type === 'taxi') return r < 0.4 ? 'earpiece' : r < 0.55 ? 'aggressive' : null;
-  if (type === 'logtruck') return null;
-  if (type === 'van') return r < 0.15 ? 'impatient' : null;
-  return r < 0.18 ? 'aggressive' : r < 0.38 ? 'impatient' : null;
+  if (type === 'logtruck' || type === 'bus') return null;
+  if (type === 'van') return r < 0.15 ? 'impatient' : r < 0.27 ? 'phone' : null;
+  return r < 0.16 ? 'aggressive' : r < 0.33 ? 'impatient' : r < 0.45 ? 'phone' : null;
 }
 const EARPIECE = ['Yeah... uh-huh...', "No, I'm listening.", 'Babe, I\'m driving.', 'Wait, say that again?', 'Ha! No way.', 'Which exit?', 'Hold on, hold on.', 'Mm-hm. Mm-hm.'];
+const PHONE = ['lol', 'omg 😂', '*typing*', 'brb', 'wait what', '...', 'no way 💀', 'k'];
 const AGGRO = ['MOVE IT!', 'COME ON!', 'Let\'s GO!', 'Unbelievable.', 'GREEN MEANS GO!'];
 function carSay(c, text, red = false) {
   floatText(c.mesh.position, text, red ? 'angry' : '', 2.2, () => _v2.set(c.mesh.position.x, c.mesh.position.y + c.top + 1.2, c.mesh.position.z), true);
@@ -949,7 +958,7 @@ function makeCar(type, lane, s, opts = {}) {
   c.yaw = D.yaw;
   c.persona = opts.parked ? null : (opts.persona !== undefined ? opts.persona : pickPersona(type));
   if (c.persona === 'aggressive') c.maxSpeed += rand(1.5, 2.5);
-  if (c.persona === 'earpiece') { c.maxSpeed -= 1; c.drift = rand(0, 6.3); c.chatT = rand(2, 8); }
+  if (c.persona === 'earpiece' || c.persona === 'phone') { c.maxSpeed -= 1; c.drift = rand(0, 6.3); c.chatT = rand(2, 8); }
   body.ent = c;
   body.addEventListener('collide', e => onCarCollide(c, e));
   world.addBody(body);
@@ -1026,7 +1035,7 @@ function onCarCollide(c, e) {
     if (o.state === 'parked') o.wasParked = true;
     if (c.state === 'parked') c.wasParked = true;
     if (!c.cause && !o.cause) { AMBIENT.n++; AMBIENT.log.push(`${simTime.toFixed(1)} ${c.name}[${c.state}] x ${o.name}[${o.state}] @${pos.x.toFixed(0)},${pos.z.toFixed(0)}`); }
-    for (const x of [c, o]) toFree(x);
+    for (const x of [c, o]) if (!x.noBrakes) toFree(x);
     const dmg = iv * iv * 260 + iv * 900;
     damageCar(c, dmg, pos, 'collision'); damageCar(o, dmg, pos, 'collision');
     SFX.crash(iv, pos); fx('crash', pos, iv);
@@ -1034,7 +1043,7 @@ function onCarCollide(c, e) {
     witness(pos, iv, c.cause || o.cause);
   } else if (o.kind === 'building') {
     if (!coolOK(c.id + o.id, 1)) return;
-    toFree(c);
+    if (!c.noBrakes) toFree(c);
     damageCar(c, iv * iv * 220 + 800, pos, 'hit a building');
     SFX.crash(iv, pos);
     if (iv > 2.5 && !o.broken) {
@@ -1045,7 +1054,8 @@ function onCarCollide(c, e) {
     witness(pos, iv, c.cause);
   } else if (o.kind === 'signal' || o.kind === 'tree') {
     if (!coolOK(c.id + o.id, 1)) return;
-    toFree(c);
+    if (!c.noBrakes) toFree(c);
+    if (o.kind === 'tree') envShakeTree(o, c.cause);
     damageCar(c, iv * iv * 250 + 900, pos, 'wrapped around a pole');
     SFX.crash(iv, pos); fx('crash', pos, iv);
     if (o.kind === 'signal' && iv > 2.5 && !o.damaged) { o.damaged = true; charge(o.id, 'property', 'Traffic signal pole', 24000, c.cause, pos); }
@@ -1060,6 +1070,20 @@ function onCarCollide(c, e) {
     give(c, o.cause); toFree(c);
     damageCar(c, iv * iv * 320 + 4000, pos, 'crushed by a billboard');
     SFX.crash(iv, pos); fx('crash', pos, iv); witness(pos, iv, o.cause);
+  } else if (o.kind === 'wreckball') {
+    if (!coolOK(c.id + 'wb', 1)) return;
+    give(c, o.cause); if (!c.noBrakes) toFree(c);
+    damageCar(c, iv * iv * 500 + 9000, pos, 'hit by a wrecking ball');
+    SFX.crash(iv + 4, pos); fx('crash', pos, iv + 4); emit('shard', pos, 10, 3, 3, 1.3); witness(pos, iv + 4, o.cause);
+  } else if (o.kind === 'ac' || o.kind === 'bucket') {
+    if (!coolOK(c.id + o.id, 2)) return;
+    give(c, o.cause);
+    damageCar(c, o.kind === 'ac' ? 5200 : 1800, pos, o.kind === 'ac' ? 'an air conditioner through the roof' : 'paint all over the windshield');
+    if (o.kind === 'bucket' && c.state === 'drive') { c.blind = 1.4; c.blindDrift = rand(-1, 1); }
+    else if (c.state === 'drive' && Math.random() < 0.7) swerve(c, null, 'WHAT WAS THAT?!');
+    SFX.crash(6, pos);
+  } else if (o.kind === 'bollard') {
+    releaseCrane(c.cause);
   } else if (o.kind === 'box') {
     if (!coolOK(c.id + o.id, 1.5)) return;
     give(c, o.cause);
@@ -1182,6 +1206,16 @@ function boxBusy(axis) {
 }
 function driveCar(c, dt) {
   if (c.mano) { uturnStep(c, dt); return; }
+  if (c.noBrakes) {
+    const b = c.body, p = b.position, s = p.x * c.dir.x + p.z * c.dir.z;
+    c.speed = Math.min(c.speed + 2.2 * dt, 15);
+    const lat = p.x * c.right.x + p.z * c.right.z, corr = clamp((c.laneOffset - lat) * 1.2, -1.5, 1.5);
+    b.velocity.set(c.dir.x * c.speed + c.right.x * corr, Math.min(b.velocity.y, 1), c.dir.z * c.speed + c.right.z * corr);
+    b.angularVelocity.set(0, 0, 0); b.quaternion.setFromEuler(0, c.yaw, 0);
+    if ((c.sayT = (c.sayT ?? 0) - dt) < 0) { c.sayT = 3.2; hornAt(c); carSay(c, pick(['NO BRAKES!!!', 'MOVE!!', 'AAAAAAA', 'SORRY!!']), true); }
+    if (s > EDGE + 14) removeCar(c);
+    return;
+  }
   const b = c.body, p = b.position, v = c.speed;
   const s = p.x * c.dir.x + p.z * c.dir.z;
   const brakeMax = COND.rain ? 3.6 : 7.5, comfy = COND.rain ? 2.4 : 3.6;
@@ -1201,7 +1235,7 @@ function driveCar(c, dt) {
         c.lightPlan = null; c.greenAt = c.greenAt ?? simTime;
         if (toLine < 22 && haywire <= 0 && boxBusy(c.axis)) stop = true;
         // the taxi driver on a call notices the green a beat late
-        if (c.persona === 'earpiece' && toLine < 4 && v < 0.5 && simTime - c.greenAt < 1.4) stop = true;
+        if ((c.persona === 'earpiece' || c.persona === 'phone') && toLine < 4 && v < 0.5 && simTime - c.greenAt < (c.persona === 'phone' ? 2.4 : 1.4)) stop = true;
       } else {
         c.greenAt = null;
         if (c.lightPlan === 'go' && v < 2) c.lightPlan = 'stop';
@@ -1220,6 +1254,11 @@ function driveCar(c, dt) {
     c.lastLead = sc.lead; c.lastLeadD = sc.leadD;
     c.blockedBy = null;
     const aggro = c.persona === 'aggressive';
+    if (sc.lead && sc.lead.cause && c.persona === 'phone') {
+      c.leadSeen = c.leadSeen || {};
+      const lid = sc.lead.id; c.leadSeen[lid] = c.leadSeen[lid] ?? simTime;
+      if (simTime - c.leadSeen[lid] < 1.2) sc.lead = null;     // eyes on the phone
+    }
     if (sc.lead) {
       const gap = sc.leadD - (aggro ? 1.4 : 1.8), vl = Math.min(sc.lead.speed, v);
       aReq = Math.max(aReq, need(Math.max(gap, 0.05), vl));
@@ -1238,10 +1277,10 @@ function driveCar(c, dt) {
     }
     let hz = sc.best;
     // on a call: anything sudden takes the driver a moment to notice
-    if (hz && hz.cause && c.persona === 'earpiece') {
+    if (hz && hz.cause && (c.persona === 'earpiece' || c.persona === 'phone')) {
       c.seenT = c.seenT || {};
       const id = hz.ent.id; c.seenT[id] = c.seenT[id] ?? simTime;
-      if (simTime - c.seenT[id] < 0.75) hz = null;
+      if (simTime - c.seenT[id] < (c.persona === 'phone' ? 1.3 : 0.75)) hz = null;
     }
     if (hz && !c.oblivious) {
       const h = hz, d = sc.bestD;
@@ -1279,9 +1318,9 @@ function driveCar(c, dt) {
       if (c.mano) return;
     }
   }
-  if (c.persona === 'earpiece' && (phase === 'run' || !reconPaused) && (c.chatT -= dt) < 0) {
+  if ((c.persona === 'earpiece' || c.persona === 'phone') && (phase === 'run' || !reconPaused) && (c.chatT -= dt) < 0) {
     c.chatT = rand(7, 14);
-    if (camera.position.distanceTo(c.mesh.position) < 70) carSay(c, pick(EARPIECE));
+    if (camera.position.distanceTo(c.mesh.position) < 70) carSay(c, pick(c.persona === 'phone' ? PHONE : EARPIECE));
   }
   let decel = 0;
   if (c.panic > 0 && aReq > 0.5) decel = brakeMax;
@@ -1290,7 +1329,7 @@ function driveCar(c, dt) {
   else if (v < cap) c.speed = Math.min(cap, v + 2.6 * dt);
   if (c.speed > cap) c.speed = Math.max(cap, c.speed - comfy * dt);
   const lat = p.x * c.right.x + p.z * c.right.z;
-  const drift = c.persona === 'earpiece' ? (Math.sin(simTime * 0.6 + c.drift) * 0.2 - 0.15) : 0;   // wanders toward the center line, not the bike strip
+  const drift = c.persona === 'earpiece' ? (Math.sin(simTime * 0.6 + c.drift) * 0.2 - 0.15) : c.persona === 'phone' ? (Math.sin(simTime * 0.9 + c.drift) * 0.25 - 0.2) : 0;   // wanders toward the center line, not the bike strip
   const corr = clamp((c.laneOffset + drift - lat) * 1.6, -2.2, 2.2);
   b.velocity.set(c.dir.x * c.speed + c.right.x * corr, Math.min(b.velocity.y, 1), c.dir.z * c.speed + c.right.z * corr);
   b.angularVelocity.set(0, 0, 0);
@@ -1582,6 +1621,7 @@ function freakOut(p) {
 }
 function witness(pos, iv, cause) {
   if (iv < 3) return;
+  envDisturb(pos, cause, iv >= 6 ? 7 : 5);
   for (const p of peds) {
     if (!p.active || p.state === 'ragdoll') continue;
     const d = Math.hypot(p.pos.x - pos.x, p.pos.z - pos.z);
@@ -1635,13 +1675,22 @@ function updatePed(p, dt) {
       const wp = p.path[p.pi];
       if (!wp) { makeTrip(p, false); break; }
       let sp = (p.crossing ? Math.max(p.speed * 1.3, 1.9) : p.speed) * (COND.rain ? 1.15 : 1);
-      if (p.rider) {        // sidewalk riders ease off behind people instead of plowing through
+      if (p.rider) {        // sidewalk riders weave around people and stop rather than ride through anyone or anything
         const hx = Math.sin(p.heading), hz = Math.cos(p.heading);
+        let nearest = 99, side = 0;
         for (const o of peds) {
-          if (o === p || !o.active || o.state === 'ragdoll') continue;
-          const ox = o.pos.x - p.pos.x, oz = o.pos.z - p.pos.z, ahead = ox * hx + oz * hz;
-          if (ahead > 0 && ahead < 2.6 && Math.abs(ox * hz - oz * hx) < 0.8) { sp = Math.min(sp, 1.2); break; }
+          if (o === p || !o.active) continue;
+          const ox = o.pos.x - p.pos.x, oz = o.pos.z - p.pos.z, ahead = ox * hx + oz * hz, lat = ox * hz - oz * hx;
+          if (ahead > -0.2 && ahead < 3 && Math.abs(lat) < 0.9) { if (ahead < nearest) nearest = ahead; side += (lat >= 0 ? -1 : 1) * (1 - ahead / 3); }
         }
+        for (const c of cars) {
+          const l = toLocal(c.body, p.pos.x + hx * 1.2, c.body.position.y, p.pos.z + hz * 1.2);
+          if (Math.abs(l.x) < c.hw + 0.5 && Math.abs(l.z) < c.hl + 0.5) nearest = Math.min(nearest, 0.5);
+        }
+        if (nearest < 1.0) sp = 0;
+        else if (nearest < 3) sp = Math.min(sp, 0.8 + (nearest - 1) * 1.1);
+        if (side) { const k = clamp(side, -1, 1) * 1.4 * dt; p.pos.x += hz * k; p.pos.z -= hx * k; }   // sidestep
+        if (p.crossing) sp = Math.min(sp, 3.2);
       }
       if (p.breaking && Math.random() < dt * 0.8) p.heading += rand(-0.6, 0.6);
       const d = stepToward(p, wp.x, wp.z, sp, dt);
@@ -1947,14 +1996,13 @@ function hitPed(p, vel, speed, cause, label, base) {
 /* ================= catalysts ================= */
 const TOOLS = [
   { id: 'bag', name: 'Plastic Bag', emoji: '🛍️', cost: 5, kind: 'point', desc: 'Drifts on the wind and plasters itself over a windshield or a face.' },
-  { id: 'tack', name: 'Thumbtack', emoji: '📌', cost: 5, kind: 'point', road: true, desc: 'Drop it in a lane. The next tire that finds it blows out.' },
   { id: 'skate', name: 'Skateboard', emoji: '🛹', cost: 10, kind: 'aim', desc: 'Drag to aim. Rolls on release. Anyone who steps on it goes down.' },
   { id: 'ball', name: 'Soccer Ball', emoji: '⚽', cost: 10, kind: 'aim', desc: 'Drag to aim. Bounces off heads and into traffic.' },
-  { id: 'golf', name: 'Golf Ball', emoji: '⛳', cost: 15, kind: 'point', desc: 'Pick a target. Someone on a rooftop shanks one right at it.' },
-  { id: 'door', name: 'Car Door', emoji: '🚪', cost: 15, kind: 'parked', desc: 'Pick a parked car. The driver flings the door open at the worst moment.' },
-  { id: 'scissors', name: 'Magic Scissors', emoji: '✂️', cost: 20, kind: 'snip', desc: 'Click a traffic signal, a billboard, or a log truck or delivery van to snip it. Click a lane to catch the next truck or van.' },
+  { id: 'scissors', name: 'Magic Scissors', emoji: '✂️', cost: 20, kind: 'snip', desc: 'Snip a traffic signal, a billboard, the crane\'s tether, a scaffold rope, a window AC bracket, or a passing truck or van. Or set a trap in a lane.' },
   { id: 'squirrel', name: 'Rabid Squirrel', emoji: '🐿️', cost: 25, kind: 'point', desc: 'Darts across roads, runs over shoes, bites the occasional ankle.' },
   { id: 'drunk', name: 'Drunk Guy', emoji: '🍺', cost: 35, kind: 'point', desc: 'Gary. He staggers, he hugs strangers, he wanders into traffic.' },
+  { id: 'pigeon', name: 'Pigeon', emoji: '🐦', cost: 10, kind: 'point', desc: 'A pigeon with an upset stomach. It picks targets: heads and windshields.' },
+  { id: 'bus', name: 'No-Brakes Bus', emoji: '🚌', cost: 40, kind: 'point', road: true, desc: 'Pick a road. A city bus comes down it and its brakes are gone.' },
   { id: 'bolt', name: 'Lightning', emoji: '⚡', cost: 50, kind: 'point', desc: 'Huge and loud, and it eats half your Fate. Small causes score better.' }
 ];
 const CONDS = [
@@ -1997,11 +2045,12 @@ function placeCatalyst(tool, pos, dir, target) {
     const t = k.snip;
     if (t.type === 'lane') k.mesh.position.set(pos.x, y, pos.z);
     else if (t.type === 'billboard') { k.mesh.position.copy(t.bb.pos0).addScaledVector(t.bb.normal, 0.6); k.mesh.position.y += t.bb.h / 2; k.mesh.rotation.set(Math.PI / 2, 0, 0); k.mesh.scale.setScalar(2.2); }
-    else if (t.type === 'signal') { k.mesh.position.set(t.hit.x, t.hit.y + 0.6, t.hit.z); k.mesh.rotation.set(Math.PI / 2, 0, 0); k.mesh.scale.setScalar(1.8); }
+    else if (t.type === 'signal' || t.type === 'crane' || t.type === 'scaffold' || t.type === 'ac') { k.mesh.position.set(t.hit.x, t.hit.y + 0.6, t.hit.z); k.mesh.rotation.set(Math.PI / 2, 0, 0); k.mesh.scale.setScalar(1.8); }
     else if (t.type === 'vehicle') { k.mesh.position.set(0, t.car.top + 0.4, -1); k.mesh.scale.setScalar(2); }
   }
   else if (tool.id === 'squirrel') { k.mesh = vcMesh(SQ_GEO); k.mesh.position.set(pos.x, y, pos.z); k.mode = 'pause'; k.t = 0.5; k.target = V3(); }
-  else if (tool.id === 'golf') { k.mesh = null; }
+  else if (tool.id === 'pigeon') { k.mesh = pigeonMesh(); k.mesh.position.set(pos.x, 5, pos.z); k.drops = 10; k.t = 1; k.mode = 'hover'; k.vel = V3(); }
+  else if (tool.id === 'bus') { k.mesh = vcMesh(B(1.4, 0.05, 1.4, '#1d6fb8', 0, 0.02, 0)); k.mesh.position.set(pos.x, y, pos.z); }
   else if (tool.id === 'bolt') { k.mesh = vcMesh(CLOUD_GEO, VC, false); k.mesh.position.set(pos.x, 22, pos.z); }
   else if (tool.id === 'door') { k.car = target.car; }
   else if (tool.id === 'drunk') {
@@ -2052,6 +2101,7 @@ function activate(k) {
     b.velocity.set(k.dir.x * sp, isB ? 2.4 : 0, k.dir.z * sp);
     if (!isB) b.angularFactor.set(0, 1, 0);
     b.ent = { kind: 'cat', id: k.id, cat: k, cause: k.cause };
+    b.addEventListener('collide', e => { const o = e.body.ent; if (o && o.kind === 'tree' && Math.abs(e.contact.getImpactVelocityAlongNormal()) > 2) envShakeTree(o, k.cause); });
     world.addBody(b); k.body = b; k.hazard = true;
     SFX.whoosh(k.mesh.position);
   } else if (id === 'golf') {
@@ -2076,10 +2126,15 @@ function activate(k) {
     k.prev = V3(start.x, start.y, start.z);
     sNoise({ dur: 0.08, f: 3000, type: 'bandpass', gain: 0.5 });
   } else if (id === 'squirrel') { k.hazard = true; SFX.squeak(k.pos); }
+  else if (id === 'pigeon') { sTone({ f0: 900, f1: 600, dur: 0.15, type: 'triangle', gain: 0.1 }); }
+  else if (id === 'bus') launchBus(k);
   else if (id === 'drunk') { k.ped.state = 'drunk'; say(k.ped, 'WOOOO!'); }
   else if (id === 'scissors') {
     const t = k.snip;
     if (t.type === 'signal') snipSignal(k, t);
+    else if (t.type === 'crane') { finishSnip(k, t.hit.clone()); releaseCrane(k.cause); }
+    else if (t.type === 'scaffold') { finishSnip(k, t.hit.clone()); t.S.panicT = 0; scaffoldPanic(t.S, k.cause); t.S.buckets.filter(b => !b.used).forEach((b, i) => later(0.9 + i * 0.3, () => dropBucket(t.S, b, k.cause))); }
+    else if (t.type === 'ac') { finishSnip(k, t.hit.clone()); dropAC(t.A, k.cause, 0.3); }
     else if (t.type === 'billboard') snipBillboard(k, t.bb);
     else if (t.type === 'vehicle') { if (cars.includes(t.car) && t.car.state === 'drive') snipVehicle(k, t.car); else { k.snip = { type: 'lane', pos: k.pos }; if (k.mesh) dyn.attach(k.mesh); } }
   }
@@ -2100,6 +2155,7 @@ function strike(k) {
     b.angularVelocity.set(rand(-2, 2) * f, rand(-3, 3) * f, rand(-2, 2) * f);
     damageCar(c, d < 2.6 ? c.T.value : f * 26000, V3(b.position.x, 1, b.position.z), d < 2.6 ? 'struck by lightning' : 'blast damage');
   }
+  envDisturb(pt, k.cause, 16);
   for (const p of props) { const b = p.body, d = Math.hypot(b.position.x - pt.x, b.position.z - pt.z); if (d < 6) { b.wakeUp(); const f = 1 - d / 6; b.velocity.set((b.position.x - pt.x) / (d + 0.1) * f * 8, f * 6, (b.position.z - pt.z) / (d + 0.1) * f * 8); } }
   for (const p of peds) {
     if (!p.active || p.state === 'ragdoll') continue;
@@ -2285,6 +2341,7 @@ function updateCatalysts(dt) {
           }
         }
       }
+      if (id === 'ball') envBallNear(b.position, k.cause);
       if (id === 'ball') {
         for (const p of peds) {
           if (!p.active || p.state === 'ragdoll') continue;
@@ -2368,40 +2425,13 @@ function updateCatalysts(dt) {
         if (!snippable(c)) continue;
         if (Math.hypot(c.body.position.x - k.pos.x, c.body.position.z - k.pos.z) < 4.6) { snipVehicle(k, c); break; }
       }
-    } else if (id === 'door') {
-      const pc = k.car;
-      if (k.opening != null) {
-        k.opening = Math.min(1, k.opening + dt * 9);
-        pc.door.pivot.rotation.y = -1.45 * k.opening;
-        if (!k.ripped) {
-          pc.door.mesh.getWorldPosition(_v); pc.door.mesh.getWorldQuaternion(_q);
-          k.dBody.position.set(_v.x, _v.y, _v.z); k.dBody.quaternion.set(_q.x, _q.y, _q.z, _q.w);
-        }
-      } else if (k.waiting) {
-        const hx = pc.body.position.x, hz = pc.body.position.z;
-        for (const c of cars) {
-          if (c.state !== 'drive' || c.dir !== pc.dir || c.speed < 4) continue;
-          const lat = Math.abs((c.body.position.x - hx) * c.right.x + (c.body.position.z - hz) * c.right.z);
-          if (lat > 3.6) continue;
-          const dd = ((hx - c.body.position.x) * c.dir.x + (hz - c.body.position.z) * c.dir.z) - c.hl;
-          if (dd > 0 && dd < 6.2) {
-            k.opening = 0; k.waiting = false;
-            if (k.ring) { scene.remove(k.ring); k.ring = null; }
-            const b = new CANNON.Body({ type: CANNON.Body.KINEMATIC, mass: 0, shape: new CANNON.Box(new CANNON.Vec3(...(pc.door.half || [0.05, 0.46, 0.55]))) });
-            pc.door.mesh.getWorldPosition(_v); b.position.set(_v.x, _v.y, _v.z);
-            k.dObj = { kind: 'door', id: k.id + 'd', cat: k, body: b, cause: k.cause, name: 'Car door', short: 'Car door' };
-            b.ent = k.dObj; world.addBody(b); k.dBody = b;
-            k.hazard = true;
-            SFX.thud(pc.mesh.position);
-            break;
-          }
-        }
-      }
-      if (k.doorFree) { k.doorFree.mesh.position.copy(k.doorFree.body.position); k.doorFree.mesh.quaternion.copy(k.doorFree.body.quaternion); }
+    } else if (id === 'door') { doorStep(k, dt);
     } else if (id === 'squirrel') updateSquirrel(k, dt);
+    else if (id === 'pigeon') updatePigeon(k, dt);
   }
   for (const c of cars) if (c.drop && c.drop.length) { c.dropT += dt; while (c.drop.length && c.drop[0].t <= c.dropT) dropLog(c, c.drop.shift().lm); }
   for (const c of cars) if (c.boxQ && c.boxQ.length) { c.boxT += dt; while (c.boxQ.length && c.boxQ[0] <= c.boxT) { c.boxQ.shift(); dropParcel(c); } }
+  updateEnvironment(dt);
   for (const L of logs) { L.mesh.position.copy(L.body.position); L.mesh.quaternion.copy(L.body.quaternion); }
   for (const Wk of wrecks) { Wk.mesh.quaternion.copy(Wk.body.quaternion); Wk.mesh.position.copy(Wk.body.position).add(_v.copy(Wk.off).applyQuaternion(Wk.mesh.quaternion)); }
   for (const P of parcels) { P.mesh.position.copy(P.body.position); P.mesh.quaternion.copy(P.body.quaternion); }
@@ -2412,6 +2442,40 @@ function segDist(a, b, p) {
   _v.subVectors(b, a); const l2 = _v.lengthSq();
   let t = l2 > 0 ? _v2.subVectors(p, a).dot(_v) / l2 : 0; t = clamp(t, 0, 1);
   return _v2.copy(a).addScaledVector(_v, t).distanceTo(p);
+}
+function doorStep(k, dt) {
+      const pc = k.car;
+  if (k.opening != null) {
+    k.opening = Math.min(1, k.opening + dt * 9);
+    pc.door.pivot.rotation.y = -1.45 * k.opening;
+    if (!k.ripped) {
+      pc.door.mesh.getWorldPosition(_v); pc.door.mesh.getWorldQuaternion(_q);
+      k.dBody.position.set(_v.x, _v.y, _v.z); k.dBody.quaternion.set(_q.x, _q.y, _q.z, _q.w);
+    }
+  } else if (k.waiting) {
+    const hx = pc.body.position.x, hz = pc.body.position.z;
+    for (const c of cars) {
+      if (c.state !== 'drive' || c.dir !== pc.dir || c.speed < 4) continue;
+      const lat = Math.abs((c.body.position.x - hx) * c.right.x + (c.body.position.z - hz) * c.right.z);
+      if (lat > 3.6) continue;
+      const dd = ((hx - c.body.position.x) * c.dir.x + (hz - c.body.position.z) * c.dir.z) - c.hl;
+      if (dd > 0 && dd < 6.2) {
+        k.opening = 0; k.waiting = false;
+        if (k.ring) { scene.remove(k.ring); k.ring = null; }
+        const b = new CANNON.Body({ type: CANNON.Body.KINEMATIC, mass: 0, shape: new CANNON.Box(new CANNON.Vec3(...(pc.door.half || [0.05, 0.46, 0.55]))) });
+        pc.door.mesh.getWorldPosition(_v); b.position.set(_v.x, _v.y, _v.z);
+        k.dObj = { kind: 'door', id: k.id + 'd', cat: k, body: b, cause: k.cause, name: 'Car door', short: 'Car door' };
+        b.ent = k.dObj; world.addBody(b); k.dBody = b;
+        k.hazard = true;
+        SFX.thud(pc.mesh.position);
+        break;
+      }
+    }
+  }
+  if (k.doorFree) { k.doorFree.mesh.position.copy(k.doorFree.body.position); k.doorFree.mesh.quaternion.copy(k.doorFree.body.quaternion); }
+  if (k.ambient && k.opening >= 1 && !k.ripped && simTime > k.closeAt) {   // a random door closes again after a few seconds
+    k.car.door.pivot.rotation.y = 0; if (k.dBody) world.removeBody(k.dBody); k.dBody = null; k.hazard = false; k.done = true;
+  }
 }
 function updateSquirrel(k, dt) {
   if (!k.alive) return;
@@ -2426,6 +2490,8 @@ function updateSquirrel(k, dt) {
       if (near && Math.random() < 0.38) { k.mode = 'lunge'; k.prey = near; k.t = 1.5; SFX.squeak(P); }
       else {
         let a;
+        const nestTree = ENV.nests.find(N => !N.used && Math.hypot(N.tree.x - P.x, N.tree.z - P.z) < 16);
+        if (nestTree && Math.random() < 0.35) { k.target.set(nestTree.tree.x + rand(-0.3, 0.3), 0, nestTree.tree.z + rand(-0.3, 0.3)); k.mode = 'dash'; k.t = 3; return; }
         if (Math.random() < 0.6) { const ax = Math.abs(P.x) < Math.abs(P.z) ? 'x' : 'z'; const sgn = ax === 'x' ? -Math.sign(P.x || 1) : -Math.sign(P.z || 1); a = ax === 'x' ? Math.atan2(sgn, rand(-0.4, 0.4)) : Math.atan2(rand(-0.4, 0.4), sgn); }
         else a = rand(-Math.PI, Math.PI);
         const len = rand(4, 10);
@@ -2455,6 +2521,7 @@ function updateSquirrel(k, dt) {
     }
   }
   m.position.x = P.x; m.position.z = P.z;
+  if (k.alive) envSquirrelNear(P, k.cause);
   for (const p of peds) {
     if (!p.active || p.state === 'ragdoll' || p.state === 'idle') continue;
     if (Math.hypot(p.pos.x - P.x, p.pos.z - P.z) < 0.85 && coolOK('sq' + p.id, 3)) startle(p, { x: P.x, z: P.z, cause: k.cause }, 30, true, 'squirrel ran over their shoes');
@@ -2470,9 +2537,411 @@ function updateSquirrel(k, dt) {
   }
 }
 
+/* ================= the no-brakes bus ================= */
+function launchBus(k) {
+  const x = k.pos.x, z = k.pos.z, onAve = Math.abs(x) < W, onSt = Math.abs(z) < W;
+  let D;
+  if (onAve && (!onSt || Math.random() < 0.5)) D = DIRS.find(d => d.axis === 'ns' && Math.sign(d.r.x) === Math.sign(x || 1));
+  else D = DIRS.find(d => d.axis === 'ew' && Math.sign(d.r.z) === Math.sign(z || 1));
+  const lat = Math.abs(D.axis === 'ns' ? x : z), L = LANE_LIST.find(l => l.D === D && l.li === (lat < 3.35 ? 0 : 1));
+  const bus = makeCar('bus', L, -EDGE - 12, { speed: 13, persona: null });
+  bus.noBrakes = true; give(bus, k.cause);
+  if (k.mesh) dyn.remove(k.mesh);
+  k.done = true;
+  floatText(V3(x, 2, z), 'Here it comes…', 'white', 2);
+}
+
+/* ================= the pigeon ================= */
+const PIGEON_BODY = merge([IC(0.16, 1, '#8d939e', 0, 0, 0, 1, 0.8, 1.5), IC(0.09, 1, '#5d7a8c', 0, 0.1, 0.2), B(0.04, 0.03, 0.08, '#e9a03b', 0, 0.09, 0.3), B(0.12, 0.02, 0.18, '#6b7079', 0, 0.02, -0.26)]);
+const PIGEON_WING = paint(xf(new THREE.BoxGeometry(0.34, 0.02, 0.18), 0.17, 0, 0), '#a7adb7');
+function pigeonMesh() {
+  const g = new THREE.Group(); g.add(vcMesh(PIGEON_BODY));
+  for (const s2 of [-1, 1]) { const w = vcMesh(PIGEON_WING); w.scale.x = s2; w.position.set(s2 * 0.08, 0.03, 0); w.userData.side = s2; g.add(w); g.userData.wings = (g.userData.wings || []).concat(w); }
+  return g;
+}
+const poops = [];
+function updatePigeon(k, dt) {
+  const m = k.mesh, P = m.position;
+  for (const w of m.userData.wings) w.rotation.z = w.userData.side * Math.sin(simTime * 22) * 0.8;
+  k.t -= dt;
+  if (k.drops <= 0) {   // done: fly off
+    P.y += dt * 3; P.x += Math.sign(P.x || 1) * dt * 6; m.rotation.y = Math.atan2(Math.sign(P.x || 1), 0);
+    if (P.y > 30) k.done = true;
+    return;
+  }
+  // pick something to aim at: a walker or a moving car nearby
+  if (!k.target || k.t < -6 || (k.target.state === 'ragdoll') || (k.target.kind === 'car' && !cars.includes(k.target))) {
+    // mostly people (they're slow and easy to hit); sometimes a windshield
+    const ppl = peds.filter(q => q.active && q.state !== 'ragdoll' && !q.rider && Math.hypot(q.pos.x - P.x, q.pos.z - P.z) < 26);
+    const cs = cars.filter(c => c.state === 'drive' && Math.hypot(c.body.position.x - P.x, c.body.position.z - P.z) < 26);
+    const pool = (Math.random() < 0.7 && ppl.length) || !cs.length ? ppl : cs;
+    k.target = pool.length ? pick(pool) : null; k.t = rand(0.8, 1.6);
+  }
+  const tp = k.target ? (k.target.kind === 'car' ? k.target.body.position : k.target.pos) : V3(P.x * 0.9, 0, P.z * 0.9);
+  // estimate the target's velocity and lead it by the fall time (about 0.75 s to head height, 0.9 s to a car roof)
+  const isCar = k.target && k.target.kind === 'car';
+  if (k.target && k.lastT === k.target && dt > 0) { k.tvx += ((tp.x - k.lx) / dt - k.tvx) * Math.min(1, dt * 6); k.tvz += ((tp.z - k.lz) / dt - k.tvz) * Math.min(1, dt * 6); }
+  else { k.tvx = 0; k.tvz = 0; }
+  k.lastT = k.target; k.lx = tp.x; k.lz = tp.z;
+  const tv = k.target ? { x: k.tvx, z: k.tvz } : null, lead = isCar ? 0.9 : 0.75;
+  const aimX = tp.x + (tv ? tv.x * lead : 0), aimZ = tp.z + (tv ? tv.z * lead : 0);
+  const dx = aimX - P.x, dz = aimZ - P.z, d = Math.hypot(dx, dz);
+  const sp = Math.min(13, d * 2.5);
+  if (d > 0.05) { P.x += dx / d * sp * dt; P.z += dz / d * sp * dt; m.rotation.y = Math.atan2(dx, dz); }
+  P.y += (4.2 + Math.sin(simTime * 3) * 0.3 - P.y) * Math.min(1, dt * 2);
+  if (k.t <= 0 && d < (isCar ? 2.2 : 0.6)) {
+    k.t = rand(1.3, 2.3); k.drops--;
+    const pm = vcMesh(IC(0.07, 0, '#f4f2ea', 0, 0, 0)); pm.position.copy(P); pm.position.y -= 0.15; dyn.add(pm); track(pm);
+    poops.push({ mesh: pm, vy: 0, cause: k.cause, by: k });
+    sTone({ f0: 300, f1: 120, dur: 0.12, type: 'sine', gain: 0.06 });
+  }
+}
+function updatePoops(dt) {
+  for (let i = poops.length - 1; i >= 0; i--) {
+    const D = poops[i], P = D.mesh.position;
+    D.vy -= 9.8 * dt; P.y += D.vy * dt;
+    let hit = null;
+    for (const c of cars) {
+      if (hit) break;
+      const l = toLocal(c.body, P.x, P.y, P.z);
+      if (Math.abs(l.x) < c.hw && Math.abs(l.z) < c.hl && l.y < c.top + 0.1 && l.y > -c.hh) hit = c;
+    }
+    if (hit) {
+      if (hit.state === 'drive') { give(hit, D.cause); hit.blind = 1.6; hit.blindDrift = rand(-1, 1); hornAt(hit); carSay(hit, pick(['MY WINDSHIELD!', 'UGH!', 'I CAN\'T SEE!']), true); }
+      if (hit.cause) charge(hit.id + 'p', 'vehicle', `${hit.name} — bird on the windshield`, 120, hit.cause, P.clone());
+      D.mesh.visible = false; poops.splice(i, 1); continue;
+    }
+    for (const q of peds) {
+      if (!q.active || q.state === 'ragdoll') continue;
+      if (Math.hypot(q.pos.x - P.x, q.pos.z - P.z) < 0.55 && P.y < q.pos.y + 1.95 && P.y > q.pos.y + 0.9) { hit = q; break; }
+    }
+    if (hit) { hit.lastStartle = -9; startle(hit, { x: P.x, z: P.z, cause: D.cause }, 34, true, 'pooped on by a pigeon'); say(hit, pick(['EWWW!', 'NOOO', 'ON MY HAIR?!', 'DISGUSTING']), true); D.mesh.visible = false; poops.splice(i, 1); continue; }
+    if (P.y < (inRoad(P.x, P.z) ? 0.02 : 0.17)) { D.mesh.scale.set(1.6, 0.15, 1.6); P.y = inRoad(P.x, P.z) ? 0.02 : 0.17; poops.splice(i, 1); }
+  }
+}
+
+/* ================= the environment: scaffolding, a crane, window AC units, wasp nests, random car doors =================
+   None of these do anything on their own. A crash, the scissors, a ball, a squirrel or lightning sets them off,
+   and whatever happens next is credited to whatever set them off. */
+const ENV_PARTS = ['torso', 'head', 'armL', 'armR', 'legL', 'legR'];
+const ENV = { scaffolds: [], acs: [], nests: [], crane: null, doors: [], swarms: [], slicks: [], buckets: [], doorT: 12, later: [] };
+// run fn after `sec` of game time (pauses and slow motion included)
+const later = (sec, fn) => ENV.later.push({ at: simTime + sec, fn });
+function bldgTop(x, z) { for (const b of BLDG_BOXES) if (x > b.x0 && x < b.x1 && z > b.z0 && z < b.z1) return b.h - 0.6; return 0; }
+const vest = { shirt: '#ff7a1a', pants: '#2b2d42', skin: '#e0ac69', hair: '#2b1d0e', shoe: '#5a3b2a' };
+function workerMesh(c) {
+  const geos = pedGeos(false, c), g = new THREE.Group(), parts = {};
+  for (const k of ENV_PARTS) { const m = vcMesh(geos[k]); m.position.set(...PART[k].pivot); g.add(m); parts[k] = m; }
+  parts.head.add(vcMesh(merge([IC(0.27, 1, '#ffd400', 0, 0.36, 0, 1, 0.55, 1), B(0.56, 0.03, 0.56, '#ffd400', 0, 0.33, 0.02)])));
+  g.userData.parts = parts;
+  return g;
+}
+function buildEnvironment() {
+  // two scaffolds over the sidewalk, each with two workers and three paint buckets
+  for (const [sx, sz, along] of [[1, 1, 'z'], [-1, -1, 'x']]) {
+    const g = [], len = 8, c0 = 22;
+    const at = (o, y, out) => along === 'z' ? [sx * (BLD - out), y, sz * (c0 + o)] : [sx * (c0 + o), y, sz * (BLD - out)];
+    for (const o of [-len / 2, 0, len / 2]) for (const out of [0.25, 1.45]) { const [x, , z] = at(o, 0, out); g.push(CY(0.04, 0.04, 10, 6, '#8a8f99', x, 5, z)); }
+    for (const y of [3.4, 6.6, 9.8]) {
+      const [x, , z] = at(0, y, 0.85);
+      g.push(along === 'z' ? B(1.3, 0.08, len + 0.4, '#a0743d', x, y, z) : B(len + 0.4, 0.08, 1.3, '#a0743d', x, y, z));
+      const [rx, , rz] = at(0, y + 0.9, 1.45);
+      g.push(along === 'z' ? B(0.05, 0.05, len, '#e0b000', rx, y + 0.9, rz) : B(len, 0.05, 0.05, '#e0b000', rx, y + 0.9, rz));
+    }
+    const mesh = vcMesh(merge(g)); scene.add(mesh);
+    const workers = [], buckets = [];
+    for (const o of [-1.8, 1.6]) {
+      const w = workerMesh({ ...vest, skin: pick(SKIN) }); const [x, y, z] = at(o, 6.64, 0.7); w.position.set(x, y, z);
+      w.rotation.y = along === 'z' ? -sx * Math.PI / 2 : (sz > 0 ? Math.PI : 0); scene.add(w); workers.push(w);
+    }
+    for (const o of [-2.6, 0.3, 2.9]) {
+      const bm = vcMesh(merge([CY(0.17, 0.15, 0.34, 10, pick(['#f1f1f1', '#e63946', '#3a86ff']), 0, 0, 0), CY(0.12, 0.12, 0.02, 10, pick(['#ffd166', '#06d6a0', '#ef476f']), 0, 0.17, 0)]));
+      const [x, y, z] = at(o, 6.64 + 0.21, 1.25); bm.position.set(x, y, z); scene.add(bm);
+      buckets.push({ mesh: bm, pos0: bm.position.clone(), color: pick(['#ffd166', '#06d6a0', '#ef476f', '#118ab2']), used: false });
+    }
+    const center = V3(...at(0, 0, 0.85));
+    ENV.scaffolds.push({ mesh, workers, buckets, center, out: along === 'z' ? V3(-sx, 0, 0) : V3(0, 0, -sz), panicT: 0, id: 'scaf' + (++uid) });
+  }
+  // window AC units on street-facing walls near the intersection
+  for (let i = 0; i < 14; i++) {
+    const sx = i % 2 ? 1 : -1, sz = (i >> 1) % 2 ? 1 : -1, onAve = i % 4 < 2;
+    const along = rand(17, 44), x = onAve ? sx * (BLD - 0.3) : sx * along, z = onAve ? sz * along : sz * (BLD - 0.3);
+    const top = bldgTop(onAve ? sx * (BLD + 0.8) : x, onAve ? z : sz * (BLD + 0.8));
+    if (top < 8) continue;
+    const y = 4.6 + Math.floor(rand(0, Math.min(4, (top - 6) / 2.6))) * 2.6;
+    const m = vcMesh(merge([B(0.72, 0.46, 0.56, '#d8d8d4', 0, 0, 0), B(0.6, 0.05, 0.02, '#8a8a86', 0, 0.06, 0.29), B(0.6, 0.05, 0.02, '#8a8a86', 0, -0.06, 0.29), B(0.6, 0.05, 0.02, '#8a8a86', 0, -0.16, 0.29), B(0.06, 0.06, 0.5, '#555', 0.3, -0.27, -0.05), B(0.06, 0.06, 0.5, '#555', -0.3, -0.27, -0.05)]));
+    m.position.set(x, y, z); m.rotation.y = onAve ? -sx * Math.PI / 2 : (sz > 0 ? Math.PI : 0); scene.add(m);
+    ENV.acs.push({ mesh: m, pos0: m.position.clone(), q0: m.quaternion.clone(), used: false, id: 'ac' + (++uid) });
+  }
+  // wasp nests in the two street trees closest to the intersection
+  const trees = [...TREES].sort((a, b) => Math.hypot(a.x, a.z) - Math.hypot(b.x, b.z)).filter((t, i, arr) => i === 0 || Math.sign(t.x) !== Math.sign(arr[0].x) || Math.sign(t.z) !== Math.sign(arr[0].z)).slice(0, 2);
+  for (const t of trees) {
+    const m = vcMesh(merge([IC(0.32, 1, '#8a7a5c', 0, 0, 0, 1, 1.35, 1), IC(0.22, 1, '#6d5f45', 0, -0.32, 0), B(0.05, 0.3, 0.05, '#4a3b2a', 0, 0.48, 0)]));
+    m.position.set(t.x + 0.55, 2.55, t.z + 0.2); scene.add(m);
+    ENV.nests.push({ mesh: m, tree: t, pos0: m.position.clone(), used: false, id: 'nest' + (++uid) });
+  }
+  // a tower crane on the corner rooftop south-west of the intersection, its wrecking ball tethered back over the avenue
+  const mx = -20, mz = 34, roof = bldgTop(mx, mz) || 18, topY = Math.max(roof + 13, 33);
+  const cg = [];
+  cg.push(B(1.2, topY - roof, 1.2, '#f2b705', mx, roof + (topY - roof) / 2, mz));
+  for (let y = roof + 1; y < topY; y += 1.6) cg.push(B(1.26, 0.08, 1.26, '#c99500', mx, y, mz));
+  cg.push(B(25, 0.9, 0.9, '#f2b705', mx + 7.5, topY + 0.45, mz), B(2.2, 1.6, 1.6, '#555b66', mx - 4.2, topY - 0.4, mz), B(1.6, 1.5, 1.4, '#e8e8e8', mx + 1.2, topY - 0.9, mz), CO(0.9, 3, 4, '#f2b705', mx, topY + 2.4, mz));
+  const cm = vcMesh(merge(cg)); scene.add(cm);
+  const anchor = V3(-3.3, topY - 0.3, mz), L = anchor.y - 1.5, ang = Math.PI / 4;
+  const start = V3(anchor.x, anchor.y - L * Math.cos(ang), anchor.z + L * Math.sin(ang));
+  const ball = vcMesh(merge([IC(1.0, 1, '#2b2d33', 0, 0, 0), CY(0.12, 0.12, 0.4, 6, '#444', 0, 1.1, 0)])); ball.position.copy(start); scene.add(ball);
+  const bollard = V3(-10.2, 0.15, start.z);
+  const bm = vcMesh(merge([CY(0.22, 0.26, 1.0, 8, '#ffb703', 0, 0.5, 0), B(0.5, 0.1, 0.5, '#333', 0, 0.05, 0)])); bm.position.copy(bollard); scene.add(bm);
+  const bb = staticBox(0.25, 0.5, 0.25, bollard.x, 0.65, bollard.z, { kind: 'bollard', id: 'bollard' });
+  const lineMat = new THREE.LineBasicMaterial({ color: '#1a1a1a' });
+  const cable = new THREE.Line(new THREE.BufferGeometry().setFromPoints([anchor, start]), lineMat); cable.frustumCulled = false; scene.add(cable);
+  const tag = new THREE.Line(new THREE.BufferGeometry().setFromPoints([start, V3(bollard.x, 1, bollard.z)]), lineMat); tag.frustumCulled = false; scene.add(tag);
+  ENV.crane = { mesh: cm, ball, anchor, L, start, cable, tag, bollard: V3(bollard.x, 1, bollard.z), state: 'held', id: 'crane' };
+}
+buildEnvironment();
+function envTrack() {
+  for (const S of ENV.scaffolds) { S.buckets.forEach(b => track(b.mesh)); S.workers.forEach(w => Object.values(w.userData.parts).forEach(m => track(m))); }
+  for (const A of ENV.acs) track(A.mesh);
+  for (const N of ENV.nests) track(N.mesh);
+  track(ENV.crane.ball);
+}
+function envReset() {
+  for (const S of ENV.scaffolds) {
+    S.panicT = 0;
+    for (const w of S.workers) { scene.add(w); for (const k of ENV_PARTS) { const m = w.userData.parts[k]; if (m.parent !== w) w.add(m); m.position.set(...PART[k].pivot); m.rotation.set(0, 0, 0); m.scale.set(1, 1, 1); m.visible = true; } }
+    for (const b of S.buckets) { b.used = false; scene.add(b.mesh); b.mesh.position.copy(b.pos0); b.mesh.rotation.set(0, 0, 0); b.mesh.scale.set(1, 1, 1); b.mesh.visible = true; }
+  }
+  for (const A of ENV.acs) { A.used = false; scene.add(A.mesh); A.mesh.position.copy(A.pos0); A.mesh.quaternion.copy(A.q0); A.mesh.scale.set(1, 1, 1); A.mesh.visible = true; }
+  for (const N of ENV.nests) { N.used = false; scene.add(N.mesh); N.mesh.position.copy(N.pos0); N.mesh.rotation.set(0, 0, 0); N.mesh.scale.set(1, 1, 1); N.mesh.visible = true; }
+  const C = ENV.crane; C.state = 'held'; C.body = null; C.cons = null; scene.add(C.ball); C.ball.position.copy(C.start); C.ball.rotation.set(0, 0, 0); C.ball.scale.set(1, 1, 1); C.ball.visible = true; C.tag.visible = true; C.cable.visible = true; C.releaseT = C.snapT = null;
+  ENV.doors = []; ENV.swarms.forEach(w => scene.remove(w.group)); ENV.swarms = []; ENV.slicks = []; ENV.buckets = []; ENV.doorT = rand(8, 14); ENV.later = []; poops.length = 0;
+}
+const chainFrom = (cause, name) => cause ? { cat: cause.cat, depth: cause.depth + 1, bp: cause.bp, trail: trailAdd(cause.trail, name) } : null;
+// something happened at `pos`: anything in the environment close enough reacts
+function envDisturb(pos, cause, radius) {
+  if (phase !== 'run' && phase !== 'ending') return;
+  for (const S of ENV.scaffolds) if (S.center.distanceTo(V3(pos.x, 0, pos.z)) < radius + 3) scaffoldPanic(S, cause);
+  for (const A of ENV.acs) if (!A.used && Math.hypot(A.pos0.x - pos.x, A.pos0.z - pos.z) < radius * 0.8) dropAC(A, cause, rand(0.2, 0.9));
+  for (const N of ENV.nests) if (!N.used && Math.hypot(N.pos0.x - pos.x, N.pos0.z - pos.z) < radius * 0.6) dropNest(N, cause);
+  const C = ENV.crane;
+  if (C.state === 'held' && (Math.hypot(C.bollard.x - pos.x, C.bollard.z - pos.z) < 4 || C.ball.position.distanceTo(V3(pos.x, C.ball.position.y, pos.z)) < radius * 0.7)) releaseCrane(cause);
+}
+function envShakeTree(tree, cause) { for (const N of ENV.nests) if (!N.used && N.tree === tree) dropNest(N, cause); }
+function envBallNear(bp, cause) {
+  for (const N of ENV.nests) if (!N.used && N.mesh.position.distanceTo(bp) < 1.1) dropNest(N, cause);
+  for (const A of ENV.acs) if (!A.used && A.mesh.position.distanceTo(bp) < 0.9) dropAC(A, cause, 0);
+  for (const S of ENV.scaffolds) if (S.workers.some(w => w.position.distanceTo(bp) < 1.6)) scaffoldPanic(S, cause);
+}
+function envSquirrelNear(P, cause) {
+  for (const N of ENV.nests) if (!N.used && Math.hypot(N.tree.x - P.x, N.tree.z - P.z) < 0.9 && coolOK('sqnest' + N.id, 3) && Math.random() < 0.5) {
+    floatText(V3(N.tree.x, 3.2, N.tree.z), 'climbs the tree…', 'white', 1.5); dropNest(N, cause);
+  }
+}
+function scaffoldPanic(S, cause) {
+  if (S.panicT > simTime) return;
+  S.panicT = simTime + 3;
+  const left = S.buckets.filter(b => !b.used);
+  if (!left.length) return;
+  floatText(S.workers[0].position.clone().setY(8.4), pick(['WHOA!', 'HEADS UP!', 'Oh no no no', 'MY BUCKET!']), 'white', 1.6);
+  S.workers.forEach(w => { w.userData.flinch = simTime + 1.2; });
+  left.slice(0, randi(1, 2)).forEach((b, i) => later(0.25 + i * 0.45, () => dropBucket(S, b, cause)));
+}
+function dropBucket(S, B0, cause) {
+  if (B0.used || (phase !== 'run' && phase !== 'ending')) return;
+  B0.used = true;
+  const m = B0.mesh; m.getWorldPosition(_v); dyn.attach(m);
+  const b = new CANNON.Body({ mass: 9, shape: new CANNON.Cylinder(0.17, 0.15, 0.34, 8), linearDamping: 0.02, angularDamping: 0.1 });
+  b.position.set(_v.x + S.out.x * 0.3, _v.y, _v.z + S.out.z * 0.3);
+  b.velocity.set(S.out.x * rand(0.8, 2.2) + rand(-0.4, 0.4), 0.5, S.out.z * rand(0.8, 2.2) + rand(-0.4, 0.4));
+  b.angularVelocity.set(rand(-5, 5), rand(-2, 2), rand(-5, 5));
+  const E = { kind: 'bucket', id: 'bk' + (++uid), name: 'Paint bucket', short: 'Paint bucket', body: b, mesh: m, color: B0.color, cause: chainFrom(cause, 'Paint bucket'), landed: false };
+  b.ent = E;
+  b.addEventListener('collide', e => { const o = e.body.ent; if (!E.landed && o && o.kind === 'ground') { E.landed = true; E.splatAt = simTime; } });
+  world.addBody(b); ENV.buckets.push(E);
+  sTone({ f0: 500, f1: 900, dur: 0.3, type: 'triangle', gain: 0.06, pos: _v });
+}
+function paintSplat(E) {
+  const p = E.body.position, y = inRoad(p.x, p.z) ? 0.02 : 0.17;
+  const m = new THREE.Mesh(new THREE.CircleGeometry(1.15, 14), new THREE.MeshStandardMaterial({ color: E.color, roughness: 0.25 }));
+  m.rotation.x = -Math.PI / 2; m.position.set(p.x, y + 0.005, p.z); m.receiveShadow = true; dyn.add(m); track(m);
+  ENV.slicks.push({ x: p.x, z: p.z, r: 1.15, cause: E.cause, name: 'Paint' });
+  sNoise({ dur: 0.25, f: 700, gain: 0.35, pos: m.position }); emit('drop', V3(p.x, 0.3, p.z), 10, 2, 2, 0.8);
+  if (E.cause) charge(E.id, 'property', 'Paint bucket (and the sidewalk)', 340, E.cause, V3(p.x, 0.5, p.z));
+}
+function dropAC(A, cause, delay) {
+  if (A.used) return;
+  A.used = true;
+  later(delay || 0, () => {
+    if (phase !== 'run' && phase !== 'ending') return;
+    const m = A.mesh; m.getWorldPosition(_v); m.getWorldQuaternion(_q); dyn.attach(m);
+    const b = new CANNON.Body({ mass: 45, shape: new CANNON.Box(new CANNON.Vec3(0.36, 0.23, 0.28)), linearDamping: 0.02, angularDamping: 0.1 });
+    b.position.set(_v.x, _v.y, _v.z); b.quaternion.set(_q.x, _q.y, _q.z, _q.w);
+    const out = V3(0, 0, 1).applyQuaternion(_q);
+    b.velocity.set(out.x * 1.2, 0, out.z * 1.2); b.angularVelocity.set(rand(-2, 2), rand(-1, 1), rand(-2, 2));
+    const E = { kind: 'ac', id: A.id + 'f', name: 'Window AC unit', short: 'AC unit', body: b, mesh: m, cause: chainFrom(cause, 'AC unit'), landed: false };
+    b.ent = E;
+    b.addEventListener('collide', e => {
+      const o = e.body.ent; if (E.landed || !o || Math.abs(e.contact.getImpactVelocityAlongNormal()) < 3) return;
+      if (o.kind === 'ground' || o.kind === 'car' || o.kind === 'prop') {
+        E.landed = true; const pp = V3(b.position.x, 0.4, b.position.z);
+        SFX.crash(8, pp); emit('shard', pp, 10, 2.5, 2.5, 1.1); emit('dust', pp, 4, 1, 1, 1.4); fx('crash', pp, 8);
+        if (E.cause) charge(E.id, 'property', 'Window AC unit (4th floor tenant)', 650, E.cause, pp);
+        witness(pp, 7, E.cause);
+      }
+    });
+    world.addBody(b); falling.push(Object.assign(E, { bb: { w: 0.7, text: 'AC unit' } }));
+    sTone({ f0: 220, f1: 140, dur: 0.5, type: 'sawtooth', gain: 0.05, pos: _v });
+  });
+}
+function dropNest(N, cause) {
+  if (N.used || (phase !== 'run' && phase !== 'ending')) return;
+  N.used = true;
+  const m = N.mesh; dyn.attach(m);
+  const b = new CANNON.Body({ mass: 1.5, shape: new CANNON.Sphere(0.32), linearDamping: 0.1 });
+  b.position.copy(m.position); world.addBody(b);
+  ENV.swarms.push(makeSwarm(N.pos0.clone(), chainFrom(cause, 'Wasps'), { mesh: m, body: b }));
+  floatText(N.pos0.clone().setY(3.4), 'bzzzZZZ', 'red', 1.8);
+}
+function makeSwarm(pos, cause, nest) {
+  const group = new THREE.Group(), dots = [];
+  const geo = new THREE.IcosahedronGeometry(0.045, 0), mat = new THREE.MeshBasicMaterial({ color: '#2a2412' });
+  for (let i = 0; i < 26; i++) { const d = new THREE.Mesh(geo, mat); d.userData.ph = V3(rand(0, 6), rand(0, 6), rand(0, 6)); group.add(d); dots.push(d); }
+  group.position.copy(pos); scene.add(group); track(group);
+  return { group, dots, pos: pos.clone(), cause, life: 24, target: null, stung: new Set(), retarget: 0, nest, buzz: 0 };
+}
+function updateEnvironment(dt) {
+  for (let i = ENV.later.length - 1; i >= 0; i--) if (simTime >= ENV.later[i].at) { const L = ENV.later.splice(i, 1)[0]; L.fn(); }
+  // scaffold workers paint, and flinch when startled
+  for (const S of ENV.scaffolds) for (const w of S.workers) {
+    if (!w.userData.parts || w.userData.parts.armR.parent !== w) continue;
+    const f = (w.userData.flinch || 0) > simTime, P = w.userData.parts;
+    P.armR.rotation.x = f ? -2.8 : -1.2 + Math.sin(simTime * 3 + w.position.x) * 0.5;
+    P.armL.rotation.x = f ? -2.8 : -0.2;
+  }
+  // buckets in flight: hit whoever is below; a landed bucket leaves a paint slick
+  for (let i = ENV.buckets.length - 1; i >= 0; i--) {
+    const E = ENV.buckets[i]; E.mesh.position.copy(E.body.position); E.mesh.quaternion.copy(E.body.quaternion);
+    if (E.landed && !E.splatted) { E.splatted = true; paintSplat(E); }
+  }
+  // paint slicks: walkers slip, riders wipe out, drivers skid
+  for (const L of ENV.slicks) {
+    for (const q of peds) {
+      if (!q.active || q.state === 'ragdoll' || q.state === 'idle' || q.state === 'wait') continue;
+      if (Math.hypot(q.pos.x - L.x, q.pos.z - L.z) > L.r - 0.15 || !coolOK('slick' + q.id, 5)) continue;
+      give(q, L.cause);
+      if (q.rider) { wipeout(q, 'Hit a paint slick'); continue; }
+      const fx_ = Math.sin(q.heading), fz = Math.cos(q.heading);
+      ragdoll(q, fx_ * 1.4, 2, fz * 1.4); q.bodies.legL.velocity.set(fx_ * 5, 3.5, fz * 5); q.bodies.legR.velocity.set(fx_ * 5, 3.5, fz * 5);
+      injure(q, 0, 'Slipped in wet paint', 5200, V3(q.pos.x, 1, q.pos.z)); say(q, pick(['WHOA—', 'NOOO', 'my shoes!']));
+    }
+    for (const c of cars) {
+      if (c.state !== 'drive' || c.speed < 4 || c.noBrakes) continue;
+      if (Math.hypot(c.body.position.x - L.x, c.body.position.z - L.z) < L.r + 0.8 && coolOK('skid' + c.id + L.x, 30) && Math.random() < 0.5) { give(c, L.cause); swerve(c, null, 'SKID!'); }
+    }
+  }
+  // wasp swarms: chase people, sting, and send them running
+  for (let i = ENV.swarms.length - 1; i >= 0; i--) {
+    const W2 = ENV.swarms[i]; W2.life -= dt; W2.retarget -= dt;
+    if (W2.nest) { W2.nest.mesh.position.copy(W2.nest.body.position); }
+    if (W2.life <= 0) { scene.remove(W2.group); ENV.swarms.splice(i, 1); continue; }
+    if (!W2.target || W2.target.state === 'ragdoll' || !W2.target.active || W2.retarget <= 0) {
+      let best = null, bd = 22;
+      for (const q of peds) { if (!q.active || q.state === 'ragdoll' || W2.stung.has(q.id) && Math.random() < 0.7) continue; const d = Math.hypot(q.pos.x - W2.pos.x, q.pos.z - W2.pos.z); if (d < bd) { bd = d; best = q; } }
+      W2.target = best; W2.retarget = rand(3, 5);
+    }
+    const t = W2.target ? V3(W2.target.pos.x, W2.target.pos.y + 1.5, W2.target.pos.z) : W2.pos.clone().setY(2.5);
+    const d = W2.pos.distanceTo(t);
+    if (d > 0.05) W2.pos.addScaledVector(t.clone().sub(W2.pos).normalize(), Math.min(d, 4.6 * dt));
+    W2.group.position.copy(W2.pos);
+    const spread = W2.target && d < 1.5 ? 0.5 : 0.9;
+    for (const dot of W2.dots) { const ph = dot.userData.ph; dot.position.set(Math.sin(simTime * 7 + ph.x) * spread, Math.sin(simTime * 9 + ph.y) * spread * 0.6, Math.cos(simTime * 8 + ph.z) * spread); }
+    if ((W2.buzz -= dt) < 0) { W2.buzz = 0.7; sNoise({ dur: 0.5, f: 380, type: 'bandpass', q: 6, gain: 0.08, pos: W2.pos, attack: 0.2 }); }
+    if (W2.target && d < 0.9 && coolOK('sting' + W2.target.id, 1.5)) {
+      const q = W2.target; give(q, W2.cause);
+      if (W2.cause) charge(q.id + 'w', 'injury', `${q.name}, ${q.age} — wasp stings`, 1400, q.cause, V3(q.pos.x, 1, q.pos.z), 'max');
+      q.lastStartle = -9; q.stress = Math.max(q.stress, q.threshold); startle(q, { x: W2.pos.x - rand(-1, 1), z: W2.pos.z - rand(-1, 1), cause: W2.cause }, 45, true, 'wasp stings');
+      if (!q.rider && q.state !== 'freak') say(q, pick(['OW OW OW', 'GET THEM OFF', 'AAAH BEES', 'WASPS!!']), true);
+      W2.stung.add(q.id); W2.retarget = 0.6;
+    }
+    for (const c of cars) if (c.state === 'drive' && c.speed > 3 && Math.hypot(c.body.position.x - W2.pos.x, c.body.position.z - W2.pos.z) < 1.4 && coolOK('wcar' + c.id, 20) && Math.random() < 0.5) { give(c, W2.cause); swerve(c, null, 'BEES IN THE CAR!'); }
+    for (const S of ENV.scaffolds) if (S.workers.some(w => w.position.distanceTo(W2.pos) < 3)) scaffoldPanic(S, W2.cause);
+  }
+  // the crane: swings once released, and the cable snaps on its second pass
+  const C = ENV.crane;
+  if (C.body) {
+    C.ball.position.copy(C.body.position); C.ball.quaternion.copy(C.body.quaternion);
+    if (C.state === 'swing') {
+      const low = C.body.position.y < C.anchor.y - C.L + 0.6;
+      if (low && !C.wasLow) { C.passes = (C.passes || 0) + 1; if (C.passes >= 3) snapCrane(); }   // the third pass is heading for the intersection
+      C.wasLow = low;
+    }
+  }
+  craneVisual();
+  // random car doors: now and then a parked driver opens their door, only when nobody is close enough to hit it
+  if (phase === 'run' || (phase === 'recon' && !reconPaused)) {
+    ENV.doorT -= dt;
+    if (ENV.doorT <= 0) {
+      ENV.doorT = rand(12, 22);
+      const cand = cars.filter(c => c.state === 'parked' && c.door && !cats.some(k => k.car === c) && !ENV.doors.some(k => k.car === c) && Math.hypot(c.body.position.x - controls.target.x, c.body.position.z - controls.target.z) < 60);
+      const pc = cand.length ? pick(cand) : null;
+      if (pc && !cars.some(o => o !== pc && o.state === 'drive' && o.dir === pc.dir && Math.abs((o.body.position.x - pc.body.position.x) * pc.right.x + (o.body.position.z - pc.body.position.z) * pc.right.z) < 4 && ((pc.body.position.x - o.body.position.x) * pc.dir.x + (pc.body.position.z - o.body.position.z) * pc.dir.z) > -6 && ((pc.body.position.x - o.body.position.x) * pc.dir.x + (pc.body.position.z - o.body.position.z) * pc.dir.z) < 45)
+          && !peds.some(q => q.state === 'ride' && Math.hypot(q.pos.x - pc.body.position.x, q.pos.z - pc.body.position.z) < 22)) {
+        const k = { id: 'adoor' + (++uid), tool: { id: 'door', name: 'Car door', emoji: '🚪' }, car: pc, cause: null, ambient: true, opening: 0, closeAt: simTime + rand(3, 5), hazard: true, alive: true };
+        const b = new CANNON.Body({ type: CANNON.Body.KINEMATIC, mass: 0, shape: new CANNON.Box(new CANNON.Vec3(...(pc.door.half || [0.05, 0.46, 0.55]))) });
+        pc.door.mesh.getWorldPosition(_v); b.position.set(_v.x, _v.y, _v.z);
+        k.dObj = { kind: 'door', id: k.id + 'd', cat: k, body: b, cause: null, name: 'Car door', short: 'Car door' };
+        b.ent = k.dObj; world.addBody(b); k.dBody = b;
+        ENV.doors.push(k);
+      }
+    }
+  }
+  for (let i = ENV.doors.length - 1; i >= 0; i--) { const k = ENV.doors[i]; doorStep(k, dt); if (k.done && !k.doorFree) ENV.doors.splice(i, 1); }
+  updatePoops(dt);
+}
+function releaseCrane(cause) {
+  const C = ENV.crane;
+  if (C.state !== 'held' || (phase !== 'run' && phase !== 'ending')) return;
+  C.state = 'swing'; C.releaseT = runT; C.tag.visible = false; C.passes = 0; C.wasLow = false;
+  const b = new CANNON.Body({ mass: 4000, shape: new CANNON.Sphere(1.0), linearDamping: 0.0, angularDamping: 0.1 });
+  b.position.set(C.ball.position.x, C.ball.position.y, C.ball.position.z); dyn.attach(C.ball);
+  const anchorBody = new CANNON.Body({ type: CANNON.Body.STATIC }); anchorBody.position.set(C.anchor.x, C.anchor.y, C.anchor.z); world.addBody(anchorBody);
+  C.cons = new CANNON.DistanceConstraint(anchorBody, b, C.L); world.addConstraint(C.cons);
+  const E = { kind: 'wreckball', id: 'wreckball', name: 'Wrecking ball', short: 'Wrecking ball', body: b, cause: chainFrom(cause, 'Wrecking ball') };
+  b.ent = E; C.ent = E;
+  b.addEventListener('collide', e => {
+    const o = e.body.ent; if (!o) return;
+    const iv = Math.abs(e.contact.getImpactVelocityAlongNormal()); if (iv < 2) return;
+    const pp = V3(b.position.x, b.position.y, b.position.z);
+    if (o.kind === 'building' && !o.broken && coolOK('wb' + o.id, 1)) { o.broken = true; charge(o.id, 'property', `Storefront — ${o.name} (wrecking ball)`, 30000, E.cause, pp); SFX.glass(pp); emit('shard', pp, 24, 4, 4, 1.6); fx('glass', pp); envDisturb(pp, E.cause, 9); }
+    if (o.kind === 'signal' && !o.damaged) { o.damaged = true; charge(o.id, 'property', 'Traffic signal pole', 24000, E.cause, pp); }
+  });
+  world.addBody(b); C.body = b;
+  SFX.snip(C.ball.position); floatText(C.ball.position.clone().setY(C.ball.position.y + 1.6), 'TETHER SNAPS', 'big', 1.8);
+  sTone({ f0: 140, f1: 70, dur: 1.4, type: 'sawtooth', gain: 0.1 });
+}
+function snapCrane() {
+  const C = ENV.crane;
+  if (C.state !== 'swing') return;
+  C.state = 'loose'; C.snapT = runT; C.cable.visible = false;
+  if (C.cons) { world.removeConstraint(C.cons); C.cons = null; }
+  C.body.linearDamping = 0.05;
+  SFX.crash(10, C.ball.position); floatText(C.ball.position.clone().setY(3), 'CABLE SNAPS', 'big', 1.8);
+}
+function craneVisual() {
+  const C = ENV.crane, bp = C.ball.position;
+  const a = C.cable.geometry.attributes.position; a.setXYZ(1, bp.x, bp.y + 1.1, bp.z); a.needsUpdate = true;
+  const t = C.tag.geometry.attributes.position; t.setXYZ(0, bp.x, bp.y, bp.z); t.needsUpdate = true;
+}
+extraHitters.push((H) => {
+  const C = ENV.crane;
+  if (C.body && C.body.velocity.length() > 2) { const p = C.body.position; H.push({ a: V3(p.x, p.y, p.z), b: null, r: 1.0, v: C.body.velocity, ent: C.ent, label: 'Flattened by a wrecking ball', base: 160000 }); }
+  for (const E of ENV.buckets) if (!E.landed && E.body.velocity.length() > 3) { const p = E.body.position; H.push({ a: V3(p.x, p.y, p.z), b: null, r: 0.25, v: E.body.velocity, ent: E, label: 'Hit by a falling paint bucket', base: 26000 }); }
+});
+
 /* ================= world population / reset ================= */
 function populate() {
   for (const bb of BBS) track(bb.mesh);
+  envTrack();
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     for (const d of [22, 40, 58, 76]) {
       makeProp('lamp', sx * d, sz * (W + 0.6), sz > 0 ? Math.PI : 0);
@@ -2526,6 +2995,7 @@ function resetWorld() {
   if (boltObj) { scene.remove(boltObj); boltObj = null; }
   cars = []; peds = []; props = []; cats = []; logs = []; ragdolls = []; hazards = []; hitters = [];
   parcels = []; falling = []; bottles = []; wrecks.length = 0;
+  envReset();
   for (const bb of BBS) { bb.down = false; scene.add(bb.mesh); bb.mesh.position.copy(bb.pos0); bb.mesh.quaternion.copy(bb.q0); bb.mesh.scale.set(1, 1, 1); bb.mesh.visible = true; }
   emitters.length = 0; clearParticles(); clearLabels();
   statics.forEach(s => { s.broken = false; s.damaged = false; });
@@ -2572,6 +3042,8 @@ function buildHazards() {
     if (p.state === 'ride' && p.lat > 5.85) continue;
     hazards.push({ x: p.pos.x, z: p.pos.z, r: 0.4, type: 'ped', ent: p, cause: p.cause });
   }
+  for (const k of ENV.doors) if (k.dBody && !k.ripped) hazards.push({ x: k.dBody.position.x, z: k.dBody.position.z, r: 0.35, type: 'small', ent: k, cause: null });
+  if (ENV.crane.body && inRoad(ENV.crane.body.position.x, ENV.crane.body.position.z) && ENV.crane.body.position.y < 3.5) hazards.push({ x: ENV.crane.body.position.x, z: ENV.crane.body.position.z, r: 1.2, type: 'obstacle', ent: ENV.crane.ent, cause: ENV.crane.ent.cause });
   for (const c of cars) if (c.mano) hazards.push({ x: c.body.position.x, z: c.body.position.z, r: c.hw + 0.8, type: 'obstacle', ent: c, cause: null });
   for (const c of cars) if (c.state === 'free') hazards.push({ x: c.body.position.x, z: c.body.position.z, r: c.hw + 0.3, type: 'obstacle', ent: c, cause: c.cause });
   for (const p of props) if (p.damaged && inRoad(p.body.position.x, p.body.position.z)) hazards.push({ x: p.body.position.x, z: p.body.position.z, r: 0.7, type: 'obstacle', ent: p, cause: p.cause });
@@ -2585,7 +3057,7 @@ extraHitters.push((H, Tr) => {
     if (sp > 2.5) H.push({ a: V3(t.x, t.y, t.z), b: null, r: 0.4, v: P.body.velocity, ent: P, light: true });
     else Tr.push({ a: V3(t.x, t.y, t.z), b: null, r: 0.3, ent: P, label: 'Tripped over a package', base: 1800 });
   }
-  for (const F of falling) if (F.body.velocity.length() > 2) H.push({ box: F.body, half: F.body.shapes[0].halfExtents, a: null, b: null, r: 0, v: F.body.velocity, ent: F, label: 'Crushed by a falling billboard', base: 92000 });
+  for (const F of falling) if (F.body.velocity.length() > 2) H.push({ box: F.body, half: F.body.shapes[0].halfExtents, a: null, b: null, r: 0, v: F.body.velocity, ent: F, label: F.kind === 'ac' ? 'Hit by a falling air conditioner' : 'Crushed by a falling billboard', base: F.kind === 'ac' ? 68000 : 92000 });
 });
 function boxHit(h, pt) { const l = toLocal(h.box, pt.x, pt.y, pt.z); return Math.abs(l.x) < h.half.x + 0.3 && Math.abs(l.y) < h.half.y + 0.6 && Math.abs(l.z) < h.half.z + 0.35; }
 function pedCollisions() {
@@ -2618,7 +3090,7 @@ function pedCollisions() {
         if (sp >= 2) {
           give(p, c.cause);
           hitPed(p, V3(v.x * 1.05, 1.6 + sp * 0.3, v.z * 1.05), sp * 0.95, c.cause);
-          if (c.state === 'drive') { toFree(c); c.body.velocity.scale(0.8, c.body.velocity); }
+          if (c.state === 'drive' && !c.noBrakes) { toFree(c); c.body.velocity.scale(0.8, c.body.velocity); }
           hit = true; break;
         }
         // stopped or crawling: step around the car instead of walking through it
@@ -2679,7 +3151,8 @@ function validFor(tool, pt) {
 }
 function snipTargetUnder() {
   const vehs = cars.filter(c => snippable(c) && !cats.some(k => k.snip && k.snip.car === c));
-  const objs = [...vehs.map(c => c.mesh), ...BBS.filter(b => !b.down && !cats.some(k => k.snip && k.snip.bb === b)).map(b => b.mesh), ...SIGPICK];
+  const envObjs = [...(ENV.crane.state === 'held' ? [ENV.crane.ball] : []), ...ENV.scaffolds.map(S => S.mesh), ...ENV.acs.filter(A => !A.used).map(A => A.mesh)];
+  const objs = [...vehs.map(c => c.mesh), ...BBS.filter(b => !b.down && !cats.some(k => k.snip && k.snip.bb === b)).map(b => b.mesh), ...SIGPICK, ...envObjs];
   const hit = ray.intersectObjects(objs, true)[0];
   if (hit) {
     const veh = vehs.find(c => { let x = hit.object; while (x) { if (x === c.mesh) return true; x = x.parent; } return false; });
@@ -2687,6 +3160,9 @@ function snipTargetUnder() {
     const bb = BBS.find(b => b.mesh === hit.object || b.back === hit.object);
     if (bb) return { type: 'billboard', bb, pos: V3(bb.pos0.x + bb.normal.x * 3.5, 0, bb.pos0.z + bb.normal.z * 3.5) };
     if (SIGPICK.includes(hit.object)) return { type: 'signal', hit: hit.point.clone(), pos: V3(hit.point.x, 0, hit.point.z) };
+    if (hit.object === ENV.crane.ball) return { type: 'crane', hit: hit.point.clone(), pos: V3(ENV.crane.bollard.x, 0, ENV.crane.bollard.z) };
+    const S = ENV.scaffolds.find(x => x.mesh === hit.object); if (S) return { type: 'scaffold', S, hit: hit.point.clone(), pos: V3(S.center.x, 0, S.center.z) };
+    const A = ENV.acs.find(x => x.mesh === hit.object); if (A) return { type: 'ac', A, hit: hit.point.clone(), pos: V3(A.pos0.x, 0, A.pos0.z) };
   }
   const pt = groundPoint();
   if (pt && inRoad(pt.x, pt.z) && Math.abs(pt.x) < 70 && Math.abs(pt.z) < 70) return { type: 'lane', pos: pt };
@@ -2752,7 +3228,7 @@ cv.addEventListener('pointermove', e => {
       ghost.visible = !!t; ghostMat.color.set('#5fd38d');
       if (t) { ghost.position.set(t.pos.x, inRoad(t.pos.x, t.pos.z) ? 0.05 : 0.2, t.pos.z); ghost.scale.setScalar(t.type === 'lane' ? 1 : t.type === 'vehicle' ? 3 : 2.6); }
       cv.style.cursor = t && t.type !== 'lane' ? 'pointer' : '';
-      if (t) flashHint(t.type === 'signal' ? 'Snip the signal wiring: every light at the intersection goes haywire.' : t.type === 'billboard' ? `Snip the cables on the "${t.bb.text}" billboard.` : t.type === 'vehicle' ? (t.car.type === 'van' ? 'Snip the van\'s door latch. The packages go everywhere.' : 'Snip the tie-downs. The logs come off the back.') : 'Set a trap in this lane for the next log truck or delivery van.', 0.4);
+      if (t) flashHint(t.type === 'crane' ? 'Snip the tether. The wrecking ball swings down the avenue.' : t.type === 'scaffold' ? 'Snip the scaffold rope. Every paint bucket comes down.' : t.type === 'ac' ? 'Snip the bracket. The air conditioner drops.' : t.type === 'signal' ? 'Snip the signal wiring: every light at the intersection goes haywire.' : t.type === 'billboard' ? `Snip the cables on the "${t.bb.text}" billboard.` : t.type === 'vehicle' ? (t.car.type === 'van' ? 'Snip the van\'s door latch. The packages go everywhere.' : 'Snip the tie-downs. The logs come off the back.') : 'Set a trap in this lane for the next log truck or delivery van.', 0.4);
     } else {
       const pt = groundPoint();
       ghost.visible = !!pt; ghost.scale.setScalar(selTool.id === 'bolt' ? 3 : 1);
@@ -2979,6 +3455,7 @@ function applyFrame(t) {
   const [i, j, a] = frameAt(t);
   const A = REC.frames[i], Bf = REC.frames[j];
   lightClock = A.light; haywire = A.hw || 0; paintLights();
+  const CR = ENV.crane; CR.tag.visible = CR.releaseT == null || t < CR.releaseT; CR.cable.visible = CR.snapT == null || t < CR.snapT;
   for (let n = 0; n < REC.objs.length; n++) {
     const o = REC.objs[n];
     if (n >= A.n || A.d[n * RS + 7] === 0) { o.visible = false; continue; }
@@ -3013,6 +3490,7 @@ function pickShot(p) {
 }
 function updateReel(dt) {
   const seg = R.segs[R.si];
+  craneVisual();
   if (R.mode === 'title') {
     R.timer -= dt; R.a += dt * 0.12;
     const p = seg.pos;
@@ -3375,7 +3853,7 @@ applyConditions();
 paintLights();
 refreshUI();
 phase = 'intro';
-window.__fc = { devExportAssets, assets: ASSETS, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
+window.__fc = { devExportAssets, assets: ASSETS, env: ENV, world, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
 requestAnimationFrame(tick);
 </script>
 </body>
