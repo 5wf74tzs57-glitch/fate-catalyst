@@ -790,12 +790,13 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 
 /* ================= particles ================= */
 const PARTS = [];
-const pGeo = { shard: new THREE.TetrahedronGeometry(0.12), puff: new THREE.IcosahedronGeometry(0.4, 0), drop: new THREE.TetrahedronGeometry(0.07), spark: new THREE.OctahedronGeometry(0.08) };
+const pGeo = { shard: new THREE.TetrahedronGeometry(0.12), puff: new THREE.IcosahedronGeometry(0.4, 0), drop: new THREE.TetrahedronGeometry(0.07), leaf: new THREE.PlaneGeometry(0.16, 0.1), spark: new THREE.OctahedronGeometry(0.08) };
 const pMat = {
   shard: new THREE.MeshStandardMaterial({ color: '#bfe3ff', roughness: 0.1, metalness: 0.3, transparent: true, opacity: 0.85, flatShading: true }),
   puff: new THREE.MeshStandardMaterial({ color: '#9a9a9a', roughness: 1, transparent: true, opacity: 0.6, flatShading: true }),
   drop: new THREE.MeshStandardMaterial({ color: '#8fd3ff', roughness: 0.2, transparent: true, opacity: 0.8 }),
   spark: new THREE.MeshBasicMaterial({ color: '#ffd84a' }),
+  leaf: new THREE.MeshStandardMaterial({ color: '#4f8a3a', roughness: 0.9, side: THREE.DoubleSide }),
   dust: new THREE.MeshStandardMaterial({ color: '#c9b79c', roughness: 1, transparent: true, opacity: 0.55, flatShading: true })
 };
 function emit(type, pos, n, spread = 3, up = 3, life = 1.2, matKey = type) {
@@ -1025,6 +1026,17 @@ function coolOK(key, t = 0.5) { const n = cool.get(key); if (n && n > simTime) r
 
 function onCarCollide(c, e) {
   const o = e.body.ent; if (!o || o.kind === 'ground') return;
+  if (o.kind === 'debris') {
+    const iv = c.body.velocity.length(), pos = contactPoint(e);
+    if (c.hitDebris === o.id) return;
+    const sp = c.body.velocity.length(); if (sp < 2.5) return;
+    c.hitDebris = o.id;
+    give(c, o.cause); if (!c.noBrakes) toFree(c);
+    c.body.velocity.scale(0.3, c.body.velocity); c.body.angularVelocity.y += rand(-1.5, 1.5);   // tangled in the pipes and planks
+    damageCar(c, sp * sp * 260 + 1200, pos, 'hit fallen scaffolding');
+    SFX.crash(iv + 1, pos); fx('crash', pos, iv + 1); witness(pos, iv, o.cause);
+    return;
+  }
   const iv = Math.abs(e.contact.getImpactVelocityAlongNormal());
   if (iv < 1.2) return;
   const pos = contactPoint(e);
@@ -1049,16 +1061,24 @@ function onCarCollide(c, e) {
     if (iv > 2.5 && !o.broken) {
       o.broken = true;
       charge(o.id, 'property', `Storefront window — ${o.name}`, 12500, c.cause, pos);
-      emit('shard', pos.setY(1.5), 22, 4, 4, 1.6); SFX.glass(pos); fx('glass', pos);
+      emit('shard', pos.clone().setY(1.5), 22, 4, 4, 1.6); SFX.glass(pos); fx('glass', pos);
     }
+    if (iv > 3.5 && c.cause) shakeBillboard(pos, chainFrom(c.cause, c.short || c.name));
     witness(pos, iv, c.cause);
   } else if (o.kind === 'signal' || o.kind === 'tree') {
     if (!coolOK(c.id + o.id, 1)) return;
     if (!c.noBrakes) toFree(c);
-    if (o.kind === 'tree') envShakeTree(o, c.cause);
+    if (o.kind === 'tree') shakeTreeHard(o, c.cause, iv);
     damageCar(c, iv * iv * 250 + 900, pos, 'wrapped around a pole');
     SFX.crash(iv, pos); fx('crash', pos, iv);
-    if (o.kind === 'signal' && iv > 2.5 && !o.damaged) { o.damaged = true; charge(o.id, 'property', 'Traffic signal pole', 24000, c.cause, pos); }
+    if (o.kind === 'signal' && iv > 2.5 && !o.damaged) {
+      o.damaged = true; charge(o.id, 'property', 'Traffic signal pole', 24000, c.cause, pos);
+      if (c.cause) {   // the wiring shorts out: every light at the intersection goes haywire, like the scissors
+        haywire = Math.max(haywire, 10); haywireCause = chainFrom(c.cause, 'Traffic signal');
+        emit('spark', pos.clone().setY(4.5), 24, 4, 5, 1); sNoise({ dur: 0.6, f: 5200, type: 'highpass', gain: 0.45 });
+        floatText(V3(0, 7, 0), 'SIGNALS HAYWIRE', 'big red', 2.2);
+      }
+    }
     witness(pos, iv, c.cause);
   } else if (o.kind === 'prop') {
     if (c.state === 'drive' && iv > 3 && o.mass > 40) toFree(c);
@@ -1084,6 +1104,13 @@ function onCarCollide(c, e) {
     SFX.crash(6, pos);
   } else if (o.kind === 'bollard') {
     releaseCrane(c.cause);
+  } else if (o.kind === 'scaffold') {
+    if (!coolOK(c.id + o.id, 1)) return;
+    if (!c.noBrakes) toFree(c);
+    damageCar(c, iv * iv * 240 + 900, pos, 'drove into scaffolding');
+    SFX.crash(iv + 2, pos); fx('crash', pos, iv + 2);
+    if (iv > 2.5 && c.cause) collapseScaffold(o.S, c.cause); else scaffoldPanic(o.S, c.cause);
+    witness(pos, iv, c.cause);
   } else if (o.kind === 'box') {
     if (!coolOK(c.id + o.id, 1.5)) return;
     give(c, o.cause);
@@ -1417,8 +1444,8 @@ function makeProp(kind, x, z, rotY = 0) {
     give(p, o.cause);
     const pos = V3(body.position.x, body.position.y, body.position.z);
     charge(p.id, 'property', name, value, p.cause, pos);
-    if (kind === 'hydrant') { emitters.push({ type: 'geyser', acc: 0, pos: V3(x, 0.5, z) }); fx('geyser', V3(x, 0.5, z)); }
-    if (kind === 'trash') emit('dust', pos, 4, 1, 1, 1.5);
+    if (kind === 'hydrant') { emitters.push({ type: 'geyser', acc: 0, pos: V3(x, 0.5, z) }); fx('geyser', V3(x, 0.5, z)); if (p.cause) later(0.9, () => shortLamps(V3(x, 0, z), chainFrom(p.cause, 'Water main'))); }
+    if (kind === 'trash') { emit('dust', pos, 4, 1, 1, 1.5); if (o.kind === 'car' && iv > 3) spillTrash(p, pos); }
   });
   world.addBody(body); body.sleep();
   mesh.position.copy(body.position); mesh.quaternion.copy(body.quaternion);
@@ -2025,10 +2052,22 @@ let SCISSOR_GEO = merge([B(0.08, 0.03, 0.9, '#d9d9e3', 0.1, 0.06, 0.2, 0, 0.25, 
 let SQ_GEO = merge([IC(0.17, 0, '#8b5a2b', 0, 0.2, 0, 0.9, 0.8, 1.4), IC(0.11, 0, '#8b5a2b', 0, 0.3, 0.22), IC(0.04, 0, '#111', 0.05, 0.34, 0.31), IC(0.04, 0, '#111', -0.05, 0.34, 0.31), IC(0.2, 0, '#a0693a', 0, 0.42, -0.28, 0.8, 1.6, 0.8), B(0.04, 0.08, 0.02, '#8b5a2b', 0.06, 0.42, 0.2), B(0.04, 0.08, 0.02, '#8b5a2b', -0.06, 0.42, 0.2)]);
 let CLOUD_GEO = merge([IC(1.6, 0, '#5c6370', 0, 0, 0), IC(1.2, 0, '#4d535e', 1.4, -0.2, 0.3), IC(1.1, 0, '#666d79', -1.3, -0.1, -0.2)]);
 
+let childCause = null;
+// a crash shakes something loose (bags from a trash can, squirrels and pigeons from a tree): it acts like a catalyst,
+// costs no Fate, and everything it does is credited down the chain to whatever caused the crash
+function spawnChild(id, pos, cause, setup) {
+  if (!cause || (phase !== 'run' && phase !== 'ending')) return null;
+  const tool = TOOLS.find(t => t.id === id); if (!tool) return null;
+  childCause = { cat: cause.cat, depth: cause.depth + 1, bp: cause.bp, trail: trailAdd(cause.trail, `${tool.emoji} ${tool.name}`) };
+  let k = null;
+  try { k = placeCatalyst(tool, pos, V3(1, 0, 0)); } finally { childCause = null; }
+  if (k) { k.child = true; if (!k.active) activate(k); if (k.ring) { scene.remove(k.ring); k.ring = null; } if (setup) setup(k); }
+  return k;
+}
 function placeCatalyst(tool, pos, dir, target) {
-  if (fate < tool.cost) return null;
+  if (!childCause && fate < tool.cost) return null;
   const k = { kind: 'cat', id: 'k' + (++uid), tool, pos: pos.clone(), dir: dir ? dir.clone() : null, power: target?.power || 8, armed: true, active: false, done: false, alive: true, mesh: null, ring: null, body: null };
-  k.cause = { cat: k.id, depth: 0, bp: false, trail: [`${tool.emoji} ${tool.name}`] };
+  k.cause = childCause || { cat: k.id, depth: 0, bp: false, trail: [`${tool.emoji} ${tool.name}`] };
   k.name = tool.name; k.short = tool.name;
   const y = inRoad(pos.x, pos.z) ? 0 : 0.15;
   k.pos.y = y;
@@ -2063,8 +2102,7 @@ function placeCatalyst(tool, pos, dir, target) {
   if (k.mesh) { if (k.snip && k.snip.type === 'vehicle') k.snip.car.mesh.add(k.mesh); else dyn.add(k.mesh); track(k.mesh); }
   k.ring = makeRing(tool.id === 'door' ? target.car.mesh.position : k.snip && k.snip.type !== 'lane' ? k.snip.pos : pos, tool.id === 'bolt' ? 3 : tool.id === 'golf' ? 1.2 : tool.id === 'door' ? 2.4 : 0.9);
   cats.push(k);
-  fate -= tool.cost;
-  SFX.click();
+  if (!childCause) { fate -= tool.cost; SFX.click(); }
   if (phase === 'run') activate(k);
   refreshUI();
   return k;
@@ -2186,6 +2224,7 @@ function boltFx(pt) {
 const snippable = c => c.state === 'drive' && ((c.type === 'logtruck' && c.logs && c.logs.length) || (c.type === 'van' && !c.snipped));
 function finishSnip(k, at) {
   k.done = true;
+  if (k.quiet) return;
   if (k.ring) { scene.remove(k.ring); k.ring = null; }
   if (k.mesh && k.mesh.parent) k.mesh.parent.remove(k.mesh);
   SFX.snip(at);
@@ -2480,6 +2519,7 @@ function doorStep(k, dt) {
 function updateSquirrel(k, dt) {
   if (!k.alive) return;
   const m = k.mesh, P = k.pos;
+  if (k.dropY > 0) { k.dropV = (k.dropV || 0) + 9.8 * dt; k.dropY = Math.max(0, k.dropY - k.dropV * dt); m.position.set(P.x, P.y + k.dropY, P.z); m.rotation.x += dt * 9; if (k.dropY === 0) { m.rotation.x = 0; SFX.squeak(P); } return; }
   k.t -= dt;
   if (k.mode === 'pause') {
     m.rotation.y += Math.sin(simTime * 30) * 0.05;
@@ -2650,19 +2690,26 @@ function buildEnvironment() {
       const [rx, , rz] = at(0, y + 0.9, 1.45);
       g.push(along === 'z' ? B(0.05, 0.05, len, '#e0b000', rx, y + 0.9, rz) : B(len, 0.05, 0.05, '#e0b000', rx, y + 0.9, rz));
     }
-    const mesh = vcMesh(merge(g)); scene.add(mesh);
+    const center0 = V3(...at(0, 0, 1.45));
+    const sg = merge(g); sg.translate(-center0.x, 0, -center0.z);
+    const mesh = vcMesh(sg); mesh.position.copy(center0); scene.add(mesh);
     const workers = [], buckets = [];
     for (const o of [-1.8, 1.6]) {
       const w = workerMesh({ ...vest, skin: pick(SKIN) }); const [x, y, z] = at(o, 6.64, 0.7); w.position.set(x, y, z);
       w.rotation.y = along === 'z' ? -sx * Math.PI / 2 : (sz > 0 ? Math.PI : 0); scene.add(w); workers.push(w);
+      w.userData.p0 = w.position.clone(); w.userData.q0 = w.quaternion.clone();
     }
     for (const o of [-2.6, 0.3, 2.9]) {
       const bm = vcMesh(merge([CY(0.17, 0.15, 0.34, 10, pick(['#f1f1f1', '#e63946', '#3a86ff']), 0, 0, 0), CY(0.12, 0.12, 0.02, 10, pick(['#ffd166', '#06d6a0', '#ef476f']), 0, 0.17, 0)]));
       const [x, y, z] = at(o, 6.64 + 0.21, 1.25); bm.position.set(x, y, z); scene.add(bm);
       buckets.push({ mesh: bm, pos0: bm.position.clone(), color: pick(['#ffd166', '#06d6a0', '#ef476f', '#118ab2']), used: false });
     }
-    const center = V3(...at(0, 0, 0.85));
-    ENV.scaffolds.push({ mesh, workers, buckets, center, out: along === 'z' ? V3(-sx, 0, 0) : V3(0, 0, -sz), panicT: 0, id: 'scaf' + (++uid) });
+    const center = V3(...at(0, 0, 0.85)), out = along === 'z' ? V3(-sx, 0, 0) : V3(0, 0, -sz);
+    const S = { mesh, workers, buckets, center: center0, mid: center, out, axis: V3().crossVectors(V3(0, 1, 0), out).normalize(), panicT: 0, id: 'scaf' + (++uid), down: false };
+    // the street-side poles: a car that jumps the curb here takes the whole thing down
+    const cb = new CANNON.Body({ mass: 0, shape: new CANNON.Box(along === 'z' ? new CANNON.Vec3(0.12, 1.6, len / 2) : new CANNON.Vec3(len / 2, 1.6, 0.12)) });
+    cb.position.set(center0.x, 1.6, center0.z); cb.ent = { kind: 'scaffold', id: S.id + 'c', S }; world.addBody(cb);
+    ENV.scaffolds.push(S);
   }
   // window AC units on street-facing walls near the intersection
   for (let i = 0; i < 14; i++) {
@@ -2702,33 +2749,118 @@ function buildEnvironment() {
 }
 buildEnvironment();
 function envTrack() {
-  for (const S of ENV.scaffolds) { S.buckets.forEach(b => track(b.mesh)); S.workers.forEach(w => Object.values(w.userData.parts).forEach(m => track(m))); }
+  for (const S of ENV.scaffolds) { track(S.mesh); S.workers.forEach(w => track(w)); S.buckets.forEach(b => track(b.mesh)); S.workers.forEach(w => Object.values(w.userData.parts).forEach(m => track(m))); }
   for (const A of ENV.acs) track(A.mesh);
   for (const N of ENV.nests) track(N.mesh);
   track(ENV.crane.ball);
 }
 function envReset() {
   for (const S of ENV.scaffolds) {
-    S.panicT = 0;
-    for (const w of S.workers) { scene.add(w); for (const k of ENV_PARTS) { const m = w.userData.parts[k]; if (m.parent !== w) w.add(m); m.position.set(...PART[k].pivot); m.rotation.set(0, 0, 0); m.scale.set(1, 1, 1); m.visible = true; } }
+    S.panicT = 0; S.down = false; S.landed = false; S.fallA = 0; S.mesh.quaternion.identity();
+    if (S.debris) { world.removeBody(S.debris); S.debris = null; }
+    for (const w of S.workers) { w.position.copy(w.userData.p0); w.quaternion.copy(w.userData.q0); scene.add(w); for (const k of ENV_PARTS) { const m = w.userData.parts[k]; if (m.parent !== w) w.add(m); m.position.set(...PART[k].pivot); m.rotation.set(0, 0, 0); m.scale.set(1, 1, 1); m.visible = true; } }
     for (const b of S.buckets) { b.used = false; scene.add(b.mesh); b.mesh.position.copy(b.pos0); b.mesh.rotation.set(0, 0, 0); b.mesh.scale.set(1, 1, 1); b.mesh.visible = true; }
   }
   for (const A of ENV.acs) { A.used = false; scene.add(A.mesh); A.mesh.position.copy(A.pos0); A.mesh.quaternion.copy(A.q0); A.mesh.scale.set(1, 1, 1); A.mesh.visible = true; }
   for (const N of ENV.nests) { N.used = false; scene.add(N.mesh); N.mesh.position.copy(N.pos0); N.mesh.rotation.set(0, 0, 0); N.mesh.scale.set(1, 1, 1); N.mesh.visible = true; }
   const C = ENV.crane; C.state = 'held'; C.body = null; C.cons = null; scene.add(C.ball); C.ball.position.copy(C.start); C.ball.rotation.set(0, 0, 0); C.ball.scale.set(1, 1, 1); C.ball.visible = true; C.tag.visible = true; C.cable.visible = true; C.releaseT = C.snapT = null;
+  for (const t of TREES) t.spilled = false;
+  for (const q of props) { q.spilled = false; q.shorted = false; }
   ENV.doors = []; ENV.swarms.forEach(w => scene.remove(w.group)); ENV.swarms = []; ENV.slicks = []; ENV.buckets = []; ENV.doorT = rand(8, 14); ENV.later = []; poops.length = 0;
 }
 const chainFrom = (cause, name) => cause ? { cat: cause.cat, depth: cause.depth + 1, bp: cause.bp, trail: trailAdd(cause.trail, name) } : null;
 // something happened at `pos`: anything in the environment close enough reacts
 function envDisturb(pos, cause, radius) {
   if (phase !== 'run' && phase !== 'ending') return;
-  for (const S of ENV.scaffolds) if (S.center.distanceTo(V3(pos.x, 0, pos.z)) < radius + 3) scaffoldPanic(S, cause);
+  for (const S of ENV.scaffolds) if (!S.down && S.mid.distanceTo(V3(pos.x, 0, pos.z)) < radius + 3) scaffoldPanic(S, cause);
   for (const A of ENV.acs) if (!A.used && Math.hypot(A.pos0.x - pos.x, A.pos0.z - pos.z) < radius * 0.8) dropAC(A, cause, rand(0.2, 0.9));
   for (const N of ENV.nests) if (!N.used && Math.hypot(N.pos0.x - pos.x, N.pos0.z - pos.z) < radius * 0.6) dropNest(N, cause);
   const C = ENV.crane;
   if (C.state === 'held' && (Math.hypot(C.bollard.x - pos.x, C.bollard.z - pos.z) < 4 || C.ball.position.distanceTo(V3(pos.x, C.ball.position.y, pos.z)) < radius * 0.7)) releaseCrane(cause);
 }
 function envShakeTree(tree, cause) { for (const N of ENV.nests) if (!N.used && N.tree === tree) dropNest(N, cause); }
+// 4-5 plastic bags blow out of a trash can a car just hit
+function spillTrash(p, pos) {
+  if (p.spilled || !p.cause) return;
+  p.spilled = true;
+  const n = randi(4, 5);
+  for (let i = 0; i < n; i++) later(i * 0.12, () => spawnChild('bag', V3(pos.x + rand(-0.6, 0.6), 0, pos.z + rand(-0.6, 0.6)), p.cause, k => { k.mesh.position.y = 0.6; k.ph = rand(0, 6); }));
+  floatText(V3(pos.x, 2.2, pos.z), 'TRASH EVERYWHERE', 'white', 1.6);
+}
+// a car hit a tree: squirrels drop out of it and pigeons burst from the branches (once per tree)
+function shakeTreeHard(tree, cause, iv) {
+  envShakeTree(tree, cause);
+  if (tree.spilled || !cause || iv < 3) return;
+  tree.spilled = true;
+  emit('leaf', V3(tree.x, 4.2, tree.z), 22, 3, 2, 2.2);
+  const nSq = randi(1, 2);
+  for (let i = 0; i < nSq; i++) later(0.15 + i * 0.35, () => spawnChild('squirrel', V3(tree.x + rand(-1, 1), 0, tree.z + rand(-1, 1)), cause, k => { k.dropY = 3.4; k.mesh.position.y += 3.4; }));
+  for (let i = 0; i < 3; i++) later(0.05 + i * 0.12, () => spawnChild('pigeon', V3(tree.x + rand(-1.2, 1.2), 0, tree.z + rand(-1.2, 1.2)), cause, k => { k.drops = 3; k.t = rand(0.6, 1.4); k.mesh.position.y = 4.4; }));
+  SFX.squeak(V3(tree.x, 2, tree.z));
+  floatText(V3(tree.x, 5.5, tree.z), 'SQUIRRELS!', 'big', 1.6);
+}
+// water from a burst hydrant reaches the lamp posts: they spark, short out and shock anyone close by
+function shortLamps(at, cause) {
+  if (phase !== 'run' && phase !== 'ending') return;
+  const lamps = props.filter(q => q.type === 'lamp' && !q.shorted && Math.hypot(q.body.position.x - at.x, q.body.position.z - at.z) < 16);
+  lamps.forEach((L, i) => later(i * 0.25, () => {
+    L.shorted = true;
+    const b = L.body.position, top = V3(b.x, 5.3, b.z);
+    emit('spark', top, 18, 4, 5, 0.9); emit('spark', V3(b.x, 0.4, b.z), 10, 2.5, 3, 0.7);
+    sNoise({ dur: 0.5, f: 6000, type: 'highpass', gain: 0.4, pos: top });
+    floatText(top, 'ZZZAP!', 'big', 1.2);
+    const lc = chainFrom(cause, 'Lamp post');
+    if (lc) charge(L.id + 'z', 'property', 'Lamp post (shorted out)', 8500, lc, top);
+    for (const q of peds) {
+      if (!q.active || q.state === 'ragdoll') continue;
+      const d = Math.min(Math.hypot(q.pos.x - b.x, q.pos.z - b.z), Math.hypot(q.pos.x - at.x, q.pos.z - at.z) * 1.3);
+      if (d < 3.2) {
+        emit('spark', V3(q.pos.x, 1.2, q.pos.z), 8, 2, 2, 0.6);
+        hitPed(q, V3((q.pos.x - b.x) * 1.5, 3.2, (q.pos.z - b.z) * 1.5), 0, lc, 'Electrocuted (shorted lamp post)', 48000);
+      } else if (d < 12) startle(q, { x: b.x, z: b.z, cause: lc }, 30, true, 'a lamp post exploding');
+    }
+  }));
+}
+// knock the nearest billboard off a building a car just slammed into
+function shakeBillboard(pos, cause) {
+  let best = null, bd = 15;
+  for (const bb of BBS) { if (bb.down) continue; const d = Math.hypot(bb.pos0.x - pos.x, bb.pos0.z - pos.z); if (d < bd) { bd = d; best = bb; } }
+  if (!best || !cause) return;
+  snipBillboard({ id: 'bbx' + (++uid), cause: { ...cause, trail: trailAdd(cause.trail, 'Building') }, quiet: true }, best);
+}
+// the whole scaffold tips over into the street: workers, buckets and all
+function collapseScaffold(S, cause) {
+  if (S.down || (phase !== 'run' && phase !== 'ending')) return;
+  S.down = true; S.fallT = 0; S.fallA = 0; S.fallV = 0.25;
+  S.cause = chainFrom(cause, 'Scaffolding');
+  S.buckets.forEach((b, i) => later(0.1 + i * 0.15, () => dropBucket(S, b, S.cause)));
+  S.workers.forEach(w => { w.userData.flinch = simTime + 3; });
+  floatText(S.center.clone().setY(9), 'THE SCAFFOLD!', 'big red', 2);
+  sTone({ f0: 160, f1: 50, dur: 1.4, type: 'sawtooth', gain: 0.14, pos: S.center });
+  if (S.cause) charge(S.id, 'property', 'Scaffolding (total collapse)', 42000, S.cause, S.center.clone().setY(3));
+}
+function updateScaffoldFall(dt) {
+  for (const S of ENV.scaffolds) {
+    if (!S.down || S.landed) continue;
+    S.fallV += 3.2 * dt; S.fallA = Math.min(1.36, S.fallA + S.fallV * dt);
+    const q = _q.setFromAxisAngle(S.axis, S.fallA);
+    S.mesh.quaternion.copy(q);
+    S.workers.forEach(w => { w.position.copy(w.userData.p0).sub(S.center).applyQuaternion(q).add(S.center); w.quaternion.copy(q).multiply(w.userData.q0); });
+    if (S.fallA >= 1.36) {
+      S.landed = true;
+      const tip = S.center.clone().addScaledVector(S.out, 9.6);
+      SFX.crash(14, tip); fx('crash', tip, 14); emit('dust', tip.clone().setY(0.6), 30, 5, 2, 2.6); emit('shard', tip.clone().setY(0.6), 12, 4, 3, 1.4);
+      witness(tip, 12, S.cause);
+      // the scaffold now lies across the sidewalk and into the road: anyone driving into it crashes
+      const mid = S.center.clone().addScaledVector(S.out, 5.2), alongZ = Math.abs(S.out.x) > 0.5;
+      const b = new CANNON.Body({ mass: 0, shape: new CANNON.Box(alongZ ? new CANNON.Vec3(5, 0.6, 4.2) : new CANNON.Vec3(4.2, 0.6, 5)) });
+      b.collisionResponse = false;   // a zone, not a wall: it can't spawn on top of a car and launch it
+      b.position.set(mid.x, 0.6, mid.z); b.ent = { kind: 'debris', id: S.id + 'd', name: 'Fallen scaffolding', short: 'Fallen scaffolding', cause: S.cause };
+      world.addBody(b); S.debris = b;
+      S.workers.forEach((w, i) => { const wp = w.position.clone(); if (S.cause) charge(S.id + 'w' + i, 'injury', 'Scaffold worker — fell two stories', 120000, S.cause, wp.setY(1.5)); });
+    }
+  }
+}
 function envBallNear(bp, cause) {
   for (const N of ENV.nests) if (!N.used && N.mesh.position.distanceTo(bp) < 1.1) dropNest(N, cause);
   for (const A of ENV.acs) if (!A.used && A.mesh.position.distanceTo(bp) < 0.9) dropAC(A, cause, 0);
@@ -2813,6 +2945,7 @@ function makeSwarm(pos, cause, nest) {
 }
 function updateEnvironment(dt) {
   for (let i = ENV.later.length - 1; i >= 0; i--) if (simTime >= ENV.later[i].at) { const L = ENV.later.splice(i, 1)[0]; L.fn(); }
+  updateScaffoldFall(dt);
   // scaffold workers paint, and flinch when startled
   for (const S of ENV.scaffolds) for (const w of S.workers) {
     if (!w.userData.parts || w.userData.parts.armR.parent !== w) continue;
@@ -2937,6 +3070,10 @@ function craneVisual() {
 extraHitters.push((H) => {
   const C = ENV.crane;
   if (C.body && C.body.velocity.length() > 2) { const p = C.body.position; H.push({ a: V3(p.x, p.y, p.z), b: null, r: 1.0, v: C.body.velocity, ent: C.ent, label: 'Flattened by a wrecking ball', base: 160000 }); }
+  for (const S of ENV.scaffolds) if (S.down && !S.landed && S.fallA > 0.5) {
+    const q = _q.setFromAxisAngle(S.axis, S.fallA), a = S.center.clone(), b = V3(0, 10, 0).applyQuaternion(q).add(S.center);
+    H.push({ a, b, r: 0.9, v: S.out.clone().multiplyScalar(S.fallV * 8).setY(-S.fallV * 6), ent: { kind: 'debris', id: S.id, name: 'Scaffolding', short: 'Scaffolding', cause: S.cause }, label: 'Crushed by falling scaffolding', base: 140000 });
+  }
   for (const E of ENV.buckets) if (!E.landed && E.body.velocity.length() > 3) { const p = E.body.position; H.push({ a: V3(p.x, p.y, p.z), b: null, r: 0.25, v: E.body.velocity, ent: E, label: 'Hit by a falling paint bucket', base: 26000 }); }
 });
 
@@ -3855,7 +3992,7 @@ applyConditions();
 paintLights();
 refreshUI();
 phase = 'intro';
-window.__fc = { devExportAssets, assets: ASSETS, env: ENV, world, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
+window.__fc = { devExportAssets, assets: ASSETS, env: ENV, world, toFree, props: () => props, TREES, signals: () => world.bodies.filter(b => b.ent && b.ent.kind === 'signal').map(b => b.position), bldgs: BLDG_BOXES, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
 requestAnimationFrame(tick);
 </script>
 </body>
