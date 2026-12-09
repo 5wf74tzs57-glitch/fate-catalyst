@@ -1641,11 +1641,12 @@ function makeTrip(p, initial) {
   p.pos.set(start.x, 0.15, start.z); p.path = path; p.pi = 0; p.state = 'walk';
   p.heading = Math.atan2(path[0].x - start.x, path[0].z - start.z);
 }
-const BIKE_LAT = 6.35;
+const BIKE_LAT = 6.3;   // between the right lane (a log truck's side is at 6.15) and the parked cars (their side is at 6.45)
 function startBikeRun(p, initial) {
   const L = pick(LANE_LIST.filter(l => l.li === 1));
-  p.lane = L; p.s = initial ? rand(-70, 70) : -EDGE - rand(0, 10); p.lat = BIKE_LAT; p.state = 'ride'; p.redPlan = null; p.v = p.speed;
+  p.lane = L; p.s = initial ? rand(-70, 70) : -EDGE - rand(0, 10); p.lat = BIKE_LAT; p.state = 'ride'; p.redPlan = null; p.v = p.speed; p.around = false; p.stuckT = 0;
   if (initial && Math.abs(p.s) < STOP + 4) p.s = -STOP - 8;
+  for (let n = 0; n < 6; n++) { const near = peds.some(q => q !== p && q.state === 'ride' && q.rider === 'bike' && q.lane === L && Math.abs(q.s - p.s) < 3); if (!near) break; p.s -= 4; }   // never spawn on top of another bike
   p.heading = L.D.yaw;
   p.pos.set(L.D.d.x * p.s + L.D.r.x * p.lat, 0, L.D.d.z * p.s + L.D.r.z * p.lat);
 }
@@ -1658,21 +1659,85 @@ function rideBike(p, dt) {
     p.redPlan = 'stop';
     target = Math.min(target, Math.sqrt(Math.max(0, 2 * 4 * (toLine - 0.2))));
   }
-  for (const h of hazards) {       // don't ride into a wreck or a person in the bike strip
-    if (h.ent === p) continue;
+  let stuck = false;
+  for (const h of hazards) {       // don't ride into a person in the bike strip
+    if (h.ent === p || (h.ent && h.ent.kind === 'car')) continue;
     const ox = h.x - p.pos.x, oz = h.z - p.pos.z, d = ox * D.d.x + oz * D.d.z;
-    if (d > 0 && d < 8 && Math.abs(ox * D.r.x + oz * D.r.z) < h.r + 0.6) target = Math.min(target, Math.max(0, d - 1.5) * 1.2);
+    if (d > 0 && d < 8 && Math.abs(ox * D.r.x + oz * D.r.z) < h.r + 0.6) { target = Math.min(target, Math.max(0, d - 1.5) * 1.2); if (d < 4) stuck = true; }
   }
-  p.v += clamp(target - p.v, -6 * dt, 3 * dt);
+  // cars, wrecks and knocked-over props: check their real outline along the path ahead
+  let blk = bikeBlock(p, D);
+  if (blk && !blk.moving && blk.d < 4) stuck = true;
+  // stuck behind something that isn't going anywhere: once the traffic lane is clear, swing out around it
+  p.stuckT = stuck && p.v < 0.6 ? (p.stuckT || 0) + dt : 0;
+  if (!p.around && p.stuckT > 2.5 && bikeLaneOutClear(p, D)) { p.around = true; p.aroundTo = p.s + (blk ? blk.d : 3) + 7; say(p, pick(['Going around…', 'Ugh, seriously?', 'Excuse me!'])); }
+  if (p.around) {
+    if (p.lat > BIKE_LAT - 1.6) { target = Math.min(p.speed, 1.6); blk = null; }   // creeping out into the lane
+    if ((p.s > p.aroundTo || p.stuckT > 2.5) && !bikeBlockAt(p, D, BIKE_LAT)) { p.around = false; p.stuckT = 0; }   // past it, or stuck out here too: back to the bike line
+  }
+  if (blk) {
+    target = Math.min(target, Math.max(0, blk.d - 1.1) * 1.6);
+    if (blk.d < 0.9 && p.v > 3.2 && !blk.moving) {   // too fast to stop: ride straight into it
+      if (blk.cause) give(p, blk.cause);
+      p.wobbleT = 0; wipeout(p, blk.what); return;
+    }
+  }
+  // the bike in front: keep a gap and queue behind it instead of stacking on top of it
+  let lead = null;
+  for (const q of peds) if (q !== p && q.state === 'ride' && q.rider === 'bike' && q.lane === p.lane && q.s > p.s - 0.1 && q.s - p.s < 9 && (!lead || q.s < lead.s)) lead = q;
+  if (lead) target = Math.min(target, Math.max(0, lead.s - p.s - 2.0) * 1.5, lead.v + Math.max(0, lead.s - p.s - 2.0));
+  p.v += clamp(target - p.v, -7 * dt, 3 * dt);
   p.s += p.v * dt;
+  if (blk && p.s > p.s0Block) p.s = p.s0Block;
+  if (lead && p.s > lead.s - 1.8) { p.s = Math.max(p.s - p.v * dt, lead.s - 1.8); p.v = Math.min(p.v, lead.v); }
   if (p.wobbleT > 0) { p.wobbleT -= dt; p.lat += (BIKE_LAT - 2.4 - p.lat) * Math.min(1, dt * 2.5); if (p.wobbleT <= 0 && Math.random() < 0.45) { wipeout(p, 'Lost it in traffic'); return; } }
-  else p.lat += (BIKE_LAT - p.lat) * Math.min(1, dt * 1.5);
+  else p.lat += ((p.around ? BIKE_LAT - 2.1 : BIKE_LAT) - p.lat) * Math.min(1, dt * 1.5);
   p.pos.x = D.d.x * p.s + D.r.x * p.lat; p.pos.z = D.d.z * p.s + D.r.z * p.lat;
   p.heading = D.yaw + (p.wobbleT > 0 ? Math.sin(simTime * 9) * 0.25 : 0);
   if (p.s > EDGE + 4) startBikeRun(p, false);
 }
+// is the traffic lane beside the bike strip clear of moving cars coming up behind (and just ahead)?
+function bikeLaneOutClear(p, D) {
+  for (const c of cars) {
+    const b = c.body, s = b.position.x * D.d.x + b.position.z * D.d.z, lat = b.position.x * D.r.x + b.position.z * D.r.z;
+    if (lat < BIKE_LAT - 3.6 || lat > BIKE_LAT - 0.6) continue;
+    const vs = b.velocity.x * D.d.x + b.velocity.z * D.d.z;
+    if (s > p.s - 22 && s < p.s + 6 && (Math.abs(vs) > 0.5 || s > p.s - 3)) return false;
+  }
+  return true;
+}
+// would the bike be blocked if it were back on its usual line?
+function bikeBlockAt(p, D, lat) {
+  const save = p.pos.clone(); p.pos.x = D.d.x * p.s + D.r.x * lat; p.pos.z = D.d.z * p.s + D.r.z * lat;
+  const r = bikeBlock(p, D); p.pos.copy(save); return r && r.d < 3;
+}
+// the nearest thing on the bike's path (within 9 m): a car's box, a moved prop, fallen debris
+function bikeBlock(p, D) {
+  let best = null; p.s0Block = Infinity;
+  const px = p.pos.x, pz = p.pos.z;
+  for (const c of cars) {
+    const b = c.body, ox = b.position.x - px, oz = b.position.z - pz;
+    if (ox * ox + oz * oz > 196) continue;
+    for (let d = 0.2; d < 9 && (!best || d < best.d); d += 0.4) {
+      const l = toLocal(b, px + D.d.x * d, 1, pz + D.d.z * d);
+      // tight margin: parked cars sit 0.12 m off the bike line and the right lane's cars 0.4 m off it
+      if (Math.abs(l.x) < c.hw + (c.state === 'drive' ? 0 : c.state === 'parked' ? 0.05 : 0.1) && Math.abs(l.z) < c.hl + 0.3 && l.y < c.top + 1.2) {
+        best = { d, cause: c.cause, moving: c.state === 'drive', what: c.state === 'drive' ? `Rode into a ${c.short || 'car'}` : c.state === 'parked' ? 'Rode into a parked car' : 'Rode into a wreck' };
+        break;
+      }
+    }
+  }
+  for (const q of props) {
+    const b = q.body, ox = b.position.x - px, oz = b.position.z - pz, d = ox * D.d.x + oz * D.d.z;
+    if (d < 0 || d > 9 || (best && d > best.d)) continue;
+    if (Math.abs(ox * D.r.x + oz * D.r.z) < Math.max(q.half[0], q.half[2]) + 0.4) best = { d: Math.max(0, d - Math.max(q.half[0], q.half[2])), cause: q.cause, what: `Rode into a ${q.name.toLowerCase().replace(/ \(.*\)/, '')}` };
+  }
+  if (best) p.s0Block = p.s + Math.max(0, best.d - 0.2);
+  return best;
+}
 function wipeout(p, why) {
   if (p.state === 'ragdoll') return;
+  if (window.__wipes) window.__wipes.push(`${simTime.toFixed(1)} ${p.name} ${why} cause=${p.cause ? p.cause.trail.join('>') : 'none'} s=${(p.s || 0).toFixed(1)} lat=${(p.lat || 0).toFixed(2)} v=${(p.v || 0).toFixed(1)}`);
   const f = p.rider === 'bike' ? p.v || p.speed : p.speed;
   const fx = Math.sin(p.heading), fz = Math.cos(p.heading);
   ragdoll(p, fx * f * 0.9, 2.2, fz * f * 0.9);
@@ -4056,7 +4121,7 @@ applyConditions();
 paintLights();
 refreshUI();
 phase = 'intro';
-window.__fc = { devExportAssets, assets: ASSETS, env: ENV, world, toFree, props: () => props, TREES, signals: () => world.bodies.filter(b => b.ent && b.ent.kind === 'signal').map(b => b.position), bldgs: BLDG_BOXES, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
+window.__fc = { devExportAssets, assets: ASSETS, env: ENV, world, toFree, bikeBlock, props: () => props, TREES, signals: () => world.bodies.filter(b => b.ent && b.ent.kind === 'signal').map(b => b.position), bldgs: BLDG_BOXES, get phase() { return phase; }, cars: () => cars, peds: () => peds, cats: () => cats, release, placeCatalyst, TOOLS, V3, get total() { return total; }, endRun, ledger, startReel, get runT() { return runT; }, advance(sec) { for (let t = 0; t < sec; t += 1 / 30) frame(1 / 30, false); }, events: () => EVENTS, applyFrame: t => applyFrame(t), ambient: AMBIENT, stats: STATS, logs: () => logs, bbs: () => BBS, parcels: () => parcels, falling: () => falling, bottles: () => bottles, get haywire() { return haywire; }, camBlocked: (x, y, z, lx, ly, lz) => camBlocked(V3(x, y, z), V3(lx, ly, lz)), get camPos() { return camera.position.clone(); }, get reel() { return R; }, wrecks, lookAt(x, z, ox = 14, oy = 16, oz = 18, ty = 0) { controls.target.set(x, ty, z); camera.position.set(x + ox, oy, z + oz); controls.update(); }, screen(x, y, z) { _v.set(x, y, z).project(camera); return { x: (_v.x * 0.5 + 0.5) * innerWidth, y: (-_v.y * 0.5 + 0.5) * innerHeight }; } };
 requestAnimationFrame(tick);
 </script>
 </body>
