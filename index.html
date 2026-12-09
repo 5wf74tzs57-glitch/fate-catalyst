@@ -358,9 +358,13 @@ world.defaultContactMaterial.friction = 0.35;
 world.defaultContactMaterial.restitution = 0.1;
 const PM = { ground: new CANNON.Material('g'), car: new CANNON.Material('c'), ball: new CANNON.Material('b'), flesh: new CANNON.Material('f'), slick: new CANNON.Material('s'), wood: new CANNON.Material('w') };
 const cmat = (a, b, f, r) => { const c = new CANNON.ContactMaterial(a, b, { friction: f, restitution: r }); world.addContactMaterial(c); return c; };
-const CM_CAR_GROUND = cmat(PM.ground, PM.car, 0.08, 0.05);
+// cannon-es applies friction roughly 100x harder than the number says (0.08 stopped a 12 m/s car in under a metre),
+// so these values are tiny on purpose: 0.0005 lets a wreck skid about 20 m from 27 mph. Driving cars set their own velocity.
+const CM_CAR_GROUND = cmat(PM.ground, PM.car, 0.0005, 0.05);
+PM.wreck = new CANNON.Material('wreck'); cmat(PM.ground, PM.wreck, 0.004, 0.05); cmat(PM.car, PM.wreck, 0.15, 0.3);   // a wreck that's done sliding
 cmat(PM.ground, PM.ball, 0.4, 0.72); cmat(PM.car, PM.ball, 0.2, 0.6); cmat(PM.ground, PM.flesh, 0.7, 0.05);
-cmat(PM.car, PM.car, 0.15, 0.22); cmat(PM.ground, PM.slick, 0, 0.1);   // exactly zero: in cannon-es even a tiny friction value grips like a brake cmat(PM.car, PM.flesh, 0.3, 0.1);
+cmat(PM.car, PM.car, 0.15, 0.3); cmat(PM.ground, PM.slick, 0, 0.1);   // exactly zero: in cannon-es even a tiny friction value grips like a brake
+cmat(PM.car, PM.flesh, 0.3, 0.1);
 cmat(PM.ground, PM.wood, 0.55, 0.12); cmat(PM.car, PM.wood, 0.25, 0.15);
 function staticBox(hx, hy, hz, x, y, z, ent, rotY = 0) {
   const b = new CANNON.Body({ type: CANNON.Body.STATIC, material: PM.ground, shape: new CANNON.Box(new CANNON.Vec3(hx, hy, hz)) });
@@ -994,8 +998,8 @@ function removeCar(c) {
 function toFree(c) {
   c.mano = null;
   if (c.state === 'free') return;
-  c.state = 'free';
-  c.body.linearDamping = COND.rain ? 0.14 : 0.3; c.body.angularDamping = 0.5;
+  c.state = 'free'; c.freeAt = simTime;
+  c.body.linearDamping = COND.rain ? 0.05 : 0.1; c.body.angularDamping = 0.22;
   c.body.allowSleep = true; c.body.wakeUp();
   c.haz.visible = true;
 }
@@ -1024,8 +1028,65 @@ function damageCar(c, amt, pos, what) {
 function contactPoint(e) { const ct = e.contact; return V3(ct.bi.position.x + ct.ri.x, ct.bi.position.y + ct.ri.y, ct.bi.position.z + ct.ri.z); }
 function coolOK(key, t = 0.5) { const n = cool.get(key); if (n && n > simTime) return false; cool.set(key, simTime + t); return true; }
 
+// cars are boxes, so the 15 cm curb face is a wall to them. A wreck sliding into it at speed hops up onto the
+// sidewalk instead: remember the velocity before the step, and after the solver has stopped it, lift it and give most of it back.
+// (cannon-es fires 'preStep' after it has already solved the contacts, so the velocity is saved at the end of the previous step)
+world.addEventListener('postStep', () => {
+  for (const c of cars) {
+    if (c.hop) {
+    c.hop = false;
+    const b = c.body;
+    b.position.y += 0.24; b.velocity.x = c.pvx * 0.82; b.velocity.z = c.pvz * 0.82; b.velocity.y = Math.max(b.velocity.y, 1.1);
+    b.angularVelocity.x += rand(-0.3, 0.3); b.angularVelocity.z += rand(-0.3, 0.3);
+    }
+    if (c.state === 'free') { c.pvx = c.body.velocity.x; c.pvz = c.body.velocity.z; }
+  }
+});
+// the no-brakes bus doesn't nudge cars, it throws them: forward at its own speed and off to the side of its path
+function busPlow(bus, x) {
+  if (!coolOK(bus.id + x.id + 'plow', 1.2)) return;
+  const bb = bus.body, b = x.body, bv = bb.velocity, sp = Math.hypot(bv.x, bv.z); if (sp < 4) return;
+  const fx = bv.x / sp, fz = bv.z / sp, rx = fz, rz = -fx;
+  const lat = (b.position.x - bb.position.x) * rx + (b.position.z - bb.position.z) * rz, side = Math.sign(lat) || (Math.random() < 0.5 ? -1 : 1);
+  const light = Math.min(1.5, Math.sqrt(1600 / b.mass)), push = sp * rand(0.85, 1.1);
+  b.velocity.set(fx * push + rx * side * rand(4, 7) * light, rand(1.5, 3.5) * light, fz * push + rz * side * rand(4, 7) * light);
+  b.angularVelocity.set(rand(-1, 1) * light, side * rand(2, 4) * light, rand(-1.5, 1.5) * light);
+  b.wakeUp();
+  const pos = V3(b.position.x, 1, b.position.z); emit('shard', pos, 12, 3.5, 3.5, 1.3); emit('puff', pos.clone().setY(0.6), 5, 1.5, 1.2, 1.6);
+  SFX.crash(sp, pos); floatText(V3(b.position.x, 3, b.position.z), pick(['WHAM!', 'CRUNCH!', 'BLAM!']), 'big', 1.1);
+}
+function crashKick(c, o, e, iv) {
+  const ct = e.contact, sgn = ct.bi === c.body ? 1 : -1;
+  let nx = ct.ni.x * sgn, nz = ct.ni.z * sgn; const nl = Math.hypot(nx, nz) || 1; nx /= nl; nz /= nl;   // from c toward o
+  const k = Math.min(iv, 16), mc = c.body.mass, mo = o.body.mass, M = mc + mo;
+  for (const [x, dir, share] of [[c, -1, mo / M], [o, 1, mc / M]]) {
+    const b = x.body, light = Math.min(1.6, Math.sqrt(1600 / b.mass));
+    b.velocity.x += nx * dir * k * 0.32 * share * 2; b.velocity.z += nz * dir * k * 0.32 * share * 2;
+    b.angularVelocity.y += rand(0.5, 1) * (Math.random() < 0.5 ? -1 : 1) * k * 0.16 * light;
+    if (iv > 7.5 && share > 0.35) {                                   // a big hit lifts the lighter car: two wheels, sometimes a roll
+      b.velocity.y += (iv - 7.5) * 0.32 * share * 2;
+      const roll = (iv - 7.5) * 0.22 * light * share * 2;
+      b.angularVelocity.x += -nz * dir * roll; b.angularVelocity.z += nx * dir * roll;
+    }
+    b.wakeUp();
+  }
+  if (iv > 6) { const pos = contactPoint(e); emit('shard', pos, 10, 3.5, 3.5, 1.3); emit('puff', pos.clone().setY(0.6), 4, 1.5, 1.2, 1.6); }
+}
+function curbHop(c, e) {
+  if (c.state !== 'free' || c.hop || c.pvx === undefined) return;
+  const n = e.contact.ni; if (Math.abs(n.y) > 0.5) return;            // only the side of the slab, not its top
+  const sp = Math.hypot(c.pvx, c.pvz); if (sp < 2.2) return;
+  const ct = e.contact, py = (ct.bi === c.body ? ct.bi.position.y + ct.ri.y : ct.bj.position.y + ct.rj.y);
+  if (py > 0.32) return;                                             // contact low on the car: that's the curb
+  const nx = ct.bi === c.body ? n.x : -n.x, nz = ct.bi === c.body ? n.z : -n.z;
+  if ((c.pvx * nx + c.pvz * nz) / sp < 0.15) return;                // moving into it, not along it
+  if (!coolOK(c.id + 'hop', 0.25)) return;
+  c.hop = true;
+  SFX.crash(2.5, V3(c.body.position.x, 0.3, c.body.position.z));
+}
 function onCarCollide(c, e) {
-  const o = e.body.ent; if (!o || o.kind === 'ground') return;
+  const o = e.body.ent; if (!o) return;
+  if (o.kind === 'ground') { curbHop(c, e); return; }
   if (o.kind === 'debris') {
     const iv = c.body.velocity.length(), pos = contactPoint(e);
     if (c.hitDebris === o.id) return;
@@ -1048,6 +1109,8 @@ function onCarCollide(c, e) {
     if (c.state === 'parked') c.wasParked = true;
     if (!c.cause && !o.cause) { AMBIENT.n++; AMBIENT.log.push(`${simTime.toFixed(1)} ${c.name}[${c.state}] x ${o.name}[${o.state}] @${pos.x.toFixed(0)},${pos.z.toFixed(0)}`); }
     for (const x of [c, o]) if (!x.noBrakes) toFree(x);
+    if (c.noBrakes !== o.noBrakes) busPlow(c.noBrakes ? c : o, c.noBrakes ? o : c);
+    else if (iv > 2.5) crashKick(c, o, e, iv);
     const dmg = iv * iv * 260 + iv * 900;
     damageCar(c, dmg, pos, 'collision'); damageCar(o, dmg, pos, 'collision');
     SFX.crash(iv, pos); fx('crash', pos, iv);
@@ -3158,7 +3221,7 @@ function applyConditions() {
   sun.intensity = BASE_LIGHT.sun; hemi.intensity = BASE_LIGHT.hemi;
   asphaltMat.color.set(r ? '#33363d' : '#4a4e58'); asphaltMat.roughness = r ? 0.28 : 0.93; asphaltMat.metalness = r ? 0.35 : 0;
   walkMat.color.set(r ? '#8f8a82' : '#bdb6aa'); walkMat.roughness = r ? 0.5 : 0.9;
-  CM_CAR_GROUND.friction = r ? 0.04 : 0.08;
+  CM_CAR_GROUND.friction = r ? 0.00025 : 0.0005;
   WIND.set(Math.cos(windA), 0, Math.sin(windA)).multiplyScalar(COND.wind ? 7 : 1.6);
   if (AU.rainGain) AU.rainGain.gain.value = r ? 0.09 : 0;
 }
@@ -3762,6 +3825,7 @@ function frame(dt, draw) {
     for (const p of peds) updatePed(p, sdt);
     separatePeds();
     updateCatalysts(sdt);
+    for (const c of cars) if (c.state === 'free' && c.freeAt !== undefined && simTime - c.freeAt > 2.6 && c.body.linearDamping < 0.3) { c.body.linearDamping = COND.rain ? 0.2 : 0.35; c.body.angularDamping = 0.5; c.body.material = PM.wreck; }
     world.step(1 / 120, sdt, 8);
     syncBodies();
     pedCollisions();
