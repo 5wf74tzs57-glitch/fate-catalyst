@@ -1306,7 +1306,7 @@ function driveCar(c, dt) {
   if (c.mano) { uturnStep(c, dt); return; }
   if (c.noBrakes) {
     const b = c.body, p = b.position, s = p.x * c.dir.x + p.z * c.dir.z;
-    c.speed = Math.min(c.speed + 2.2 * dt, 15);
+    c.speed = Math.min(c.speed + 2.2 * dt, c.maxSpeed);
     const lat = p.x * c.right.x + p.z * c.right.z, corr = clamp((c.laneOffset - lat) * 1.2, -1.5, 1.5);
     b.velocity.set(c.dir.x * c.speed + c.right.x * corr, Math.min(b.velocity.y, 1), c.dir.z * c.speed + c.right.z * corr);
     b.angularVelocity.set(0, 0, 0); b.quaternion.setFromEuler(0, c.yaw, 0);
@@ -1696,7 +1696,10 @@ function rideBike(p, dt) {
   if (lead) target = Math.min(target, Math.max(0, lead.s - p.s - 2.0) * 1.5, lead.v + Math.max(0, lead.s - p.s - 2.0));
   p.v += clamp(target - p.v, -7 * dt, 3 * dt);
   p.s += p.v * dt;
-  if (blk && p.s > p.s0Block) p.s = p.s0Block;
+  if (blk && p.s > p.s0Block) {
+    if (p.v > 3.2 && !blk.moving) { if (blk.cause) give(p, blk.cause); p.wobbleT = 0; wipeout(p, blk.what); return; }   // reached it still moving fast: straight into it
+    p.s = p.s0Block;
+  }
   if (lead && p.s > lead.s - 1.8) { p.s = Math.max(p.s - p.v * dt, lead.s - 1.8); p.v = Math.min(p.v, lead.v); }
   if (p.wobbleT > 0) { p.wobbleT -= dt; p.lat += (BIKE_LAT - 2.4 - p.lat) * Math.min(1, dt * 2.5); if (p.wobbleT <= 0 && Math.random() < 0.45) { wipeout(p, 'Lost it in traffic'); return; } }
   else p.lat += ((p.around ? BIKE_LAT - 2.1 : BIKE_LAT) - p.lat) * Math.min(1, dt * 1.5);
@@ -2721,8 +2724,8 @@ function launchBus(k) {
   if (onAve && (!onSt || Math.random() < 0.5)) D = DIRS.find(d => d.axis === 'ns' && Math.sign(d.r.x) === Math.sign(x || 1));
   else D = DIRS.find(d => d.axis === 'ew' && Math.sign(d.r.z) === Math.sign(z || 1));
   const lat = Math.abs(D.axis === 'ns' ? x : z), L = LANE_LIST.filter(l => l.D === D).sort((a, b) => Math.abs(a.off - lat) - Math.abs(b.off - lat))[0];
-  const bus = makeCar('bus', L, -EDGE - 12, { speed: 13, persona: null });
-  bus.noBrakes = true; give(bus, k.cause);
+  const bus = makeCar('bus', L, -EDGE - 12, { speed: D.vmax[1], persona: null });
+  bus.noBrakes = true; bus.maxSpeed = D.vmax[1] + 4; give(bus, k.cause);   // a runaway: faster than anything else on this road
   if (k.mesh) dyn.remove(k.mesh);
   k.done = true;
   floatText(V3(x, 2, z), 'Here it comes…', 'white', 2);
