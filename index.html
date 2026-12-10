@@ -1115,7 +1115,7 @@ function onCarCollide(c, e) {
     if (c.cause && !o.cause) give(o, c.cause); else if (o.cause && !c.cause) give(c, o.cause);
     if (o.state === 'parked') o.wasParked = true;
     if (c.state === 'parked') c.wasParked = true;
-    if (!c.cause && !o.cause) { AMBIENT.n++; AMBIENT.log.push(`${simTime.toFixed(1)} ${c.name}[${c.state}] x ${o.name}[${o.state}] @${pos.x.toFixed(0)},${pos.z.toFixed(0)}`); }
+    if (!c.cause && !o.cause) { AMBIENT.n++; const d = x => `${x.name}[${x.state}${x.mano ? ' turning' : ''} ${x.axis} li${x.li}->${x.laneOffset} lat${(x.body.position.x * x.right.x + x.body.position.z * x.right.z).toFixed(1)} v${(x.speed || 0).toFixed(1)} h${(x.hOff || 0).toFixed(2)}]`; AMBIENT.log.push(`${simTime.toFixed(1)} ${d(c)} x ${d(o)} @${pos.x.toFixed(0)},${pos.z.toFixed(0)}`); }
     for (const x of [c, o]) if (!x.noBrakes) toFree(x);
     if (c.noBrakes !== o.noBrakes) busPlow(c.noBrakes ? c : o, c.noBrakes ? o : c);
     else if (iv > 2.5) crashKick(c, o, e, iv);
@@ -1236,7 +1236,9 @@ function scanAhead(c, range) {
     const ox = o.body.position.x - px, oz = o.body.position.z - pz;
     const d = ox * dx + oz * dz - c.hl - o.hl;
     if (d < -1 || d > leadD) continue;
-    if (Math.abs(ox * rx + oz * rz) > 1.7) continue;
+    // in my way if its body overlaps my path: where I am now, or the lane I'm moving into (catches cars straddling two lanes)
+    const ol = o.body.position.x * rx + o.body.position.z * rz, myLat = px * rx + pz * rz, wid = c.hw + o.hw + 0.3;
+    if (Math.abs(ol - myLat) > wid && Math.abs(ol - c.laneOffset) > wid) continue;
     lead = o; leadD = d;
   }
   return { best, bestD, lead, leadD };
@@ -1247,7 +1249,8 @@ function laneClear(c, lateral, back, ahead) {
     if (o === c || o.state === 'parked') continue;
     const ox = o.body.position.x - p.x, oz = o.body.position.z - p.z;
     const along = ox * c.dir.x + oz * c.dir.z, lat = o.body.position.x * c.right.x + o.body.position.z * c.right.z;
-    if (Math.abs(lat - lateral) < 1.9 && along > back && along < ahead) return false;
+    const into = o.state === 'drive' && o.dir === c.dir && Math.abs(o.laneOffset - lateral) < 0.1;   // already moving into that lane
+    if ((Math.abs(lat - lateral) < 1.9 || into) && along > back && along < ahead) return false;
   }
   return true;
 }
@@ -1468,6 +1471,20 @@ function driveCar(c, dt) {
   if (c.speed > cap) c.speed = Math.max(cap, c.speed - comfy * dt);
   const lat = p.x * c.right.x + p.z * c.right.z;
   const drift = c.persona === 'earpiece' ? (Math.sin(simTime * 0.6 + c.drift) * 0.2 - 0.15) : c.persona === 'phone' ? (Math.sin(simTime * 0.9 + c.drift) * 0.25 - 0.2) : 0;   // wanders toward the center line, not the bike strip
+  // mid lane change with someone now alongside in (or heading into) the lane I'm moving to: back out to the lane I came from
+  if (Math.abs(c.laneOffset - lat) > 0.9) {
+    for (const o of cars) {
+      if (o === c || o.state !== 'drive' || o.dir !== c.dir) continue;
+      const ox = o.body.position.x - p.x, oz = o.body.position.z - p.z, along = ox * c.dir.x + oz * c.dir.z;
+      if (Math.abs(along) > c.hl + o.hl + 1.5) continue;
+      const ol = o.body.position.x * c.right.x + o.body.position.z * c.right.z;
+      if (Math.abs(ol - c.laneOffset) < 1.9 || Math.abs(o.laneOffset - c.laneOffset) < 0.1) {
+        const LS = AX[c.axis].lanes, back = c.laneOffset > lat ? LS.filter(l => l < c.laneOffset) : LS.filter(l => l > c.laneOffset);
+        if (back.length) { const l2 = back.reduce((a, b2) => Math.abs(b2 - lat) < Math.abs(a - lat) ? b2 : a); c.laneOffset = l2; c.li = LS.indexOf(l2); }
+        break;
+      }
+    }
+  }
   steerCar(c, clamp((c.laneOffset + drift - lat) * 1.6, -2.2, 2.2), dt);
   if (s > EDGE + 10) removeCar(c);
 }
@@ -1476,7 +1493,8 @@ function driveCar(c, dt) {
 // can manage at that speed, so a stopped car can't move sideways at all and lane changes are a smooth arc.
 function steerCar(c, latWant, dt) {
   const b = c.body, v = c.speed, h0 = c.hOff || 0;
-  const want = v > 0.2 ? clamp(Math.asin(clamp(latWant / Math.max(v, 0.8), -1, 1)), -0.35, 0.35) : h0;
+  const maxOff = clamp(0.05 + v * 0.025, 0.05, 0.3);   // creeping cars only angle out a little, so the tail doesn't swing into the next lane or a parked car
+  const want = v > 0.2 ? clamp(Math.asin(clamp(latWant / Math.max(v, 0.8), -1, 1)), -maxOff, maxOff) : h0;
   const rate = Math.min(1.2, v * 0.25);
   c.hOff = h0 + clamp(want - h0, -rate * dt, rate * dt);
   const f = v * Math.cos(c.hOff), l = v * Math.sin(c.hOff);
@@ -1745,6 +1763,10 @@ function rideBike(p, dt) {
     if (Math.abs(p.lat - p.aroundLat) > 0.5) { target = Math.min(p.speed, p.onWalk ? 0.6 : 1.6); blk = null; }   // moving across: the way was checked first
     else { blk = bikeBlock(p, D); if (p.onWalk) target = Math.min(target, 3.2); }                                // out on the new line: watch what's ahead there
     if ((p.s > p.aroundTo || p.stuckT > 2.5) && !bikeBlockAt(p, D, D.bike) && (!p.onWalk || bikeShiftClear(p, D, D.bike))) { p.around = false; p.stuckT = 0; }   // past it (or stuck out here too): back to the bike line
+    else if (!p.onWalk && p.stuckT > 3.5) {   // stuck out in the traffic lane too (cars queued at the same wreck): the sidewalk, or back to the bike line to rethink
+      if (bikeShiftClear(p, D, D.W + 1.5)) { p.onWalk = true; p.aroundLat = D.W + 1.5; p.stuckT = 0; p.aroundTo = p.s + 12; say(p, pick(['Sidewalk it is.', 'Forget this.'])); }
+      else if (bikeShiftClear(p, D, D.bike)) { p.around = false; p.stuckT = 0; }
+    }
   }
   if (!p.around && p.lat > BIKE_LAT + 0.5) { target = Math.min(target, 0.6); blk = null; }   // coming back down off the sidewalk
   if (!p.around && p.lat <= BIKE_LAT + 0.5) p.onWalk = false;
@@ -1797,10 +1819,10 @@ function bikeShiftClear(p, D, latTo) {
   for (const c of cars) {
     const b = c.body, ox = b.position.x - p.pos.x, oz = b.position.z - p.pos.z;
     if (ox * ox + oz * oz > 100) continue;
-    for (let i = 0; i <= n; i++) for (const a of [0, 0.9]) {
+    for (let i = 1; i <= n; i++) for (const a of [0, 0.9]) {   // (not where the rider already is: a car stopped alongside doesn't stop them moving away from it)
       const l = p.lat + dl * i / n, s = p.s + ahead * i / n + a;
       const q = toLocal(b, D.d.x * s + D.r.x * l, 1, D.d.z * s + D.r.z * l);
-      if (Math.abs(q.x) < c.hw + 0.3 && Math.abs(q.z) < c.hl + 0.3) return false;
+      if (Math.abs(q.x) < c.hw + 0.25 && Math.abs(q.z) < c.hl + 0.25) return false;
     }
   }
   return true;
