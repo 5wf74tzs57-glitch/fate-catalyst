@@ -262,17 +262,21 @@ function toLocal(body, x, y, z, out = _cl) {
 }
 
 /* ================= layout constants ================= */
-const W = 8.9;          // road half-width
-const SWC = 11.4;       // sidewalk centerline
-const BLD = 14.3;       // building line
-const STOP = 14.4;      // stop line distance from center
+// The avenue runs north-south (cars move along z, |x| < WX): three lanes each way, faster traffic.
+// The street runs east-west (cars move along x, |z| < WZ): two lanes each way.
+const WX = 12.2, WZ = 8.9;            // road half-widths (curb to centre line)
+const SWX = WX + 2.5, SWZ = WZ + 2.5; // sidewalk centre lines
+const BLX = WX + 5.4, BLZ = WZ + 5.4; // building lines
 const EDGE = 80;        // spawn/despawn distance
-const LANES = [1.7, 5.0];
-const PARK = 7.4;
+// per direction of travel: its own road's width, where it stops (before the crossing road), its lanes, bike line and parking
+const AX = {
+  ns: { W: WX, Wc: WZ, stop: WZ + 5.5, lanes: [1.7, 5.0, 8.3], bike: WX - 2.6, park: WX - 1.5, bld: BLX, vmax: [15, 18], spawn: 0.8 },
+  ew: { W: WZ, Wc: WX, stop: WX + 5.5, lanes: [1.7, 5.0], bike: WZ - 2.6, park: WZ - 1.5, bld: BLZ, vmax: [11, 14], spawn: 1 }
+};
 const RUN_TIME = 45;
 const FATE_MAX = 100;
-const inRoad = (x, z) => (Math.abs(x) < W || Math.abs(z) < W) && Math.abs(x) < 120 && Math.abs(z) < 120;
-const inBuilding = (x, z) => Math.abs(x) > BLD - 0.3 && Math.abs(z) > BLD - 0.3;
+const inRoad = (x, z) => (Math.abs(x) < WX || Math.abs(z) < WZ) && Math.abs(x) < 120 && Math.abs(z) < 120;
+const inBuilding = (x, z) => Math.abs(x) > BLX - 0.3 && Math.abs(z) > BLZ - 0.3;
 
 /* ================= renderer / scene ================= */
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -286,7 +290,7 @@ $('#stage').appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.3, 800);
-camera.position.set(26, 60, 34);
+camera.position.set(30, 66, 38);
 const fitFov = () => { camera.fov = camera.aspect < 0.8 ? 62 : 42; camera.updateProjectionMatrix(); };
 fitFov();
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -401,17 +405,15 @@ const walkMat = new THREE.MeshStandardMaterial({ color: '#bdb6aa', roughness: 0.
   // sidewalk quadrants + curbs
   const curbs = [];
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const ext = 200, hx = (ext - W) / 2;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, 0.15, hx * 2), walkMat);
-    m.position.set(sx * (W + hx), 0.075, sz * (W + hx)); m.receiveShadow = true; scene.add(m);
-    staticBox(hx, 0.075, hx, sx * (W + hx), 0.075, sz * (W + hx));
-    curbs.push(B(0.25, 0.16, ext - W, '#d9d2c4', sx * (W + 0.12), 0.08, sz * (W + hx)));
-    curbs.push(B(ext - W, 0.16, 0.25, '#d9d2c4', sx * (W + hx), 0.08, sz * (W + 0.12)));
+    const ext = 200, hx = (ext - WX) / 2, hz = (ext - WZ) / 2;
+    const m = new THREE.Mesh(new THREE.BoxGeometry(hx * 2, 0.15, hz * 2), walkMat);
+    m.position.set(sx * (WX + hx), 0.075, sz * (WZ + hz)); m.receiveShadow = true; scene.add(m);
+    staticBox(hx, 0.075, hz, sx * (WX + hx), 0.075, sz * (WZ + hz));
+    curbs.push(B(0.25, 0.16, ext - WZ, '#d9d2c4', sx * (WX + 0.12), 0.08, sz * (WZ + hz)));
+    curbs.push(B(ext - WX, 0.16, 0.25, '#d9d2c4', sx * (WX + hx), 0.08, sz * (WZ + 0.12)));
     // paving joints
-    for (let d = W + 3; d < 110; d += 3) {
-      curbs.push(B(0.05, 0.01, 4.8, '#a9a296', sx * d, 0.155, sz * (W + 2.5)));
-      curbs.push(B(4.8, 0.01, 0.05, '#a9a296', sx * (W + 2.5), 0.155, sz * d));
-    }
+    for (let d = WZ + 3; d < 110; d += 3) curbs.push(B(4.8, 0.01, 0.05, '#a9a296', sx * (WX + 2.5), 0.155, sz * d));
+    for (let d = WX + 3; d < 110; d += 3) curbs.push(B(0.05, 0.01, 4.8, '#a9a296', sx * d, 0.155, sz * (WZ + 2.5)));
   }
   const cm = vcMesh(merge(curbs), VC, false); scene.add(cm);
 
@@ -419,21 +421,25 @@ const walkMat = new THREE.MeshStandardMaterial({ color: '#bdb6aa', roughness: 0.
   const st = [];
   const Y = '#f2c230', Wt = '#f4f1e8';
   const stripe = (w, l, x, z, col) => st.push(paint(xf(new THREE.PlaneGeometry(w, l), x, 0.014, z, -Math.PI / 2), col));
+  const NS = AX.ns, EW = AX.ew;
   for (const s of [-1, 1]) {
-    for (let d = STOP + 0.6; d < 400; d += 0.0) { // double yellow, long runs
-      const len = 400 - d; stripe(0.12, len, -0.14, s * (d + len / 2), Y); stripe(0.12, len, 0.14, s * (d + len / 2), Y);
-      stripe(len, 0.12, s * (d + len / 2), -0.14, Y); stripe(len, 0.12, s * (d + len / 2), 0.14, Y); break;
-    }
-    for (let d = STOP + 2; d < 200; d += 7) for (const lat of [-3.35, 3.35]) { stripe(0.13, 3, lat, s * (d + 1.5), Wt); stripe(3, 0.13, s * (d + 1.5), lat, Wt); }
-    for (const lat of [-6.6, 6.6]) { stripe(0.12, 180, lat, s * (24 + 90), Wt); stripe(180, 0.12, s * (24 + 90), lat, Wt); }
-    // crosswalks
-    for (let a = -8.3; a <= 8.31; a += 1.2) { stripe(0.6, 4, a, s * SWC, Wt); stripe(4, 0.6, s * SWC, a, Wt); }
+    // double yellow centre lines
+    { const d = NS.stop + 0.6, len = 400 - d; stripe(0.12, len, -0.14, s * (d + len / 2), Y); stripe(0.12, len, 0.14, s * (d + len / 2), Y); }
+    { const d = EW.stop + 0.6, len = 400 - d; stripe(len, 0.12, s * (d + len / 2), -0.14, Y); stripe(len, 0.12, s * (d + len / 2), 0.14, Y); }
+    // dashed lane lines: between each pair of lanes, on both sides of the centre
+    for (let i = 1; i < NS.lanes.length; i++) { const lat = (NS.lanes[i - 1] + NS.lanes[i]) / 2; for (let d = NS.stop + 2; d < 200; d += 7) for (const g of [-1, 1]) stripe(0.13, 3, g * lat, s * (d + 1.5), Wt); }
+    for (let i = 1; i < EW.lanes.length; i++) { const lat = (EW.lanes[i - 1] + EW.lanes[i]) / 2; for (let d = EW.stop + 2; d < 200; d += 7) for (const g of [-1, 1]) stripe(3, 0.13, s * (d + 1.5), g * lat, Wt); }
+    // bike lane lines
+    for (const g of [-1, 1]) { stripe(0.12, 180, g * (NS.bike + 0.3), s * (NS.stop + 10 + 90), Wt); stripe(180, 0.12, s * (EW.stop + 10 + 90), g * (EW.bike + 0.3), Wt); }
+    // crosswalks: across the avenue at z = ±SWZ, across the street at x = ±SWX
+    for (let a = -(WX - 0.6); a <= WX - 0.59; a += 1.2) stripe(0.6, 4, a, s * SWZ, Wt);
+    for (let a = -(WZ - 0.6); a <= WZ - 0.59; a += 1.2) stripe(4, 0.6, s * SWX, a, Wt);
   }
-  // stop lines
+  // stop lines across the inbound half of each road
   for (const D of [[0, 1], [0, -1], [1, 0], [-1, 0]]) {
-    const [dx, dz] = D, rx = -dz, rz = dx;
-    const cx = -dx * STOP + rx * 3.3, cz = -dz * STOP + rz * 3.3;
-    if (dx === 0) stripe(6.6, 0.45, cx, cz, Wt); else stripe(0.45, 6.6, cx, cz, Wt);
+    const [dx, dz] = D, rx = -dz, rz = dx, A = dx === 0 ? NS : EW, half = A.lanes.length * 3.3;
+    const cx = -dx * A.stop + rx * half / 2, cz = -dz * A.stop + rz * half / 2;
+    if (dx === 0) stripe(half, 0.45, cx, cz, Wt); else stripe(0.45, half, cx, cz, Wt);
   }
   const marks = new THREE.Mesh(merge(st), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, envMapIntensity: 0.3 }));
   marks.receiveShadow = true; scene.add(marks);
@@ -489,8 +495,8 @@ function billboardTex([text, bg, fg]) {
   const signs = ['#ffd166', '#ef476f', '#06d6a0', '#118ab2', '#fff1d0'];
   let shopI = 0, bbI = 0;
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-    const cuts = a => { const r = [BLD]; let v = BLD; while (v < 170) { v += rand(11, 17); r.push(v); } return r; };
-    const cx = cuts(), cz = cuts();
+    const cuts = b0 => { const r = [b0]; let v = b0; while (v < 170) { v += rand(11, 17); r.push(v); } return r; };
+    const cx = cuts(BLX), cz = cuts(BLZ);
     for (let i = 0; i < cx.length - 1; i++) for (let j = 0; j < cz.length - 1; j++) {
       const x0 = cx[i], x1 = cx[i + 1], z0 = cz[j], z1 = cz[j + 1];
       const near = i === 0 || j === 0;
@@ -525,17 +531,17 @@ function billboardTex([text, bg, fg]) {
       const awn = pick(AWN), sg = pick(signs);
       if (i === 0) { // faces avenue (x = sx*BLD)
         const len = d - 1.2, zc = sz * (z0 + z1) / 2;
-        decor.push(B(0.16, 3.1, len, '#24384c', sx * (BLD - 0.06), 1.75, zc));
-        decor.push(B(0.2, 0.25, len + 0.4, '#efe7d6', sx * (BLD - 0.1), 3.35, zc));
-        decor.push(B(1.5, 0.1, len * 0.8, awn, sx * (BLD - 0.75), 3.65, zc, 0, 0, sx * 0.28));
-        decor.push(B(0.18, 0.7, len * 0.55, sg, sx * (BLD - 0.1), 4.4, zc));
+        decor.push(B(0.16, 3.1, len, '#24384c', sx * (BLX - 0.06), 1.75, zc));
+        decor.push(B(0.2, 0.25, len + 0.4, '#efe7d6', sx * (BLX - 0.1), 3.35, zc));
+        decor.push(B(1.5, 0.1, len * 0.8, awn, sx * (BLX - 0.75), 3.65, zc, 0, 0, sx * 0.28));
+        decor.push(B(0.18, 0.7, len * 0.55, sg, sx * (BLX - 0.1), 4.4, zc));
       }
       if (j === 0) { // faces street (z = sz*BLD)
         const len = w - 1.2, xc = sx * (x0 + x1) / 2;
-        decor.push(B(len, 3.1, 0.16, '#24384c', xc, 1.75, sz * (BLD - 0.06)));
-        decor.push(B(len + 0.4, 0.25, 0.2, '#efe7d6', xc, 3.35, sz * (BLD - 0.1)));
-        decor.push(B(len * 0.8, 0.1, 1.5, awn, xc, 3.65, sz * (BLD - 0.75), -sz * 0.28, 0, 0));
-        decor.push(B(len * 0.55, 0.7, 0.18, sg, xc, 4.4, sz * (BLD - 0.1)));
+        decor.push(B(len, 3.1, 0.16, '#24384c', xc, 1.75, sz * (BLZ - 0.06)));
+        decor.push(B(len + 0.4, 0.25, 0.2, '#efe7d6', xc, 3.35, sz * (BLZ - 0.1)));
+        decor.push(B(len * 0.8, 0.1, 1.5, awn, xc, 3.65, sz * (BLZ - 0.75), -sz * 0.28, 0, 0));
+        decor.push(B(len * 0.55, 0.7, 0.18, sg, xc, 4.4, sz * (BLZ - 0.1)));
       }
       // billboards on the corner tower
       if (i === 0 && j === 0) {
@@ -545,8 +551,8 @@ function billboardTex([text, bg, fg]) {
           const bb = new THREE.Mesh(new THREE.PlaneGeometry(bw, bw / 2), new THREE.MeshBasicMaterial({ map: tex, fog: true, side: THREE.DoubleSide }));
           const back = vcMesh(B(bw + 0.3, bw / 2 + 0.3, 0.2, '#1c1c22', 0, 0, -0.12)); bb.add(back);
           const y = rand(9, Math.max(10, h - 7));
-          if (face === 0) { bb.position.set(sx * (BLD - 0.12), y, sz * (z0 + d / 2)); bb.rotation.y = -sx * Math.PI / 2; }
-          else { bb.position.set(sx * (x0 + w / 2), y, sz * (BLD - 0.12)); bb.rotation.y = sz > 0 ? Math.PI : 0; }
+          if (face === 0) { bb.position.set(sx * (BLX - 0.12), y, sz * (z0 + d / 2)); bb.rotation.y = -sx * Math.PI / 2; }
+          else { bb.position.set(sx * (x0 + w / 2), y, sz * (BLZ - 0.12)); bb.rotation.y = sz > 0 ? Math.PI : 0; }
           scene.add(bb);
           BBS.push({ mesh: bb, back, text: BILLBOARDS[(bbI - 1) % BILLBOARDS.length][0].replace('\n', ' '), w: bw, h: bw / 2, pos0: bb.position.clone(), q0: bb.quaternion.clone(), normal: face === 0 ? V3(-sx, 0, 0) : V3(0, 0, -sz), down: false });
           decor.push(B(face === 0 ? 0.2 : bw + 0.5, bw / 2 + 0.5, face === 0 ? bw + 0.5 : 0.2, '#1c1c22', bb.position.x + (face === 0 ? sx * 0.12 : 0), y, bb.position.z + (face === 1 ? sz * 0.12 : 0)));
@@ -564,7 +570,7 @@ function billboardTex([text, bg, fg]) {
   // trees (static)
   const tr = [];
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) for (const d of [31, 49, 67]) {
-    for (const [x, z] of [[sx * d, sz * (W + 1.0)], [sx * (W + 1.0), sz * d]]) {
+    for (const [x, z] of [[sx * (d + WX - WZ), sz * (WZ + 1.0)], [sx * (WX + 1.0), sz * d]]) {
       tr.push(CY(0.16, 0.22, 2.4, 6, '#6b4a2f', x, 1.35, z));
       tr.push(IC(1.35, 0, pick(['#4f9a4a', '#3f8a46', '#5fae52']), x, 3.4, z));
       tr.push(IC(0.95, 0, pick(['#6cbf5c', '#4f9a4a']), x + 0.4, 4.3, z - 0.2));
@@ -589,15 +595,16 @@ const DIRS = [
 ];
 DIRS.forEach(D => { D.r = V3(-D.d.z, 0, D.d.x); D.yaw = Math.atan2(D.d.x, D.d.z); });
 const LANE_LIST = [];
-DIRS.forEach((D, di) => LANES.forEach((off, li) => LANE_LIST.push({ D, di, li, off, timer: rand(0.5, 3) })));
+DIRS.forEach(D => Object.assign(D, AX[D.axis]));
+DIRS.forEach((D, di) => D.lanes.forEach((off, li) => LANE_LIST.push({ D, di, li, off, curb: li === D.lanes.length - 1, timer: rand(0.5, 3) })));
 {
   const sigGeo = [];
   const sphere = new THREE.SphereGeometry(0.15, 10, 8);
   for (const D of DIRS) {
-    const px = -D.d.x * (STOP + 0.6) + D.r.x * (W + 0.6), pz = -D.d.z * (STOP + 0.6) + D.r.z * (W + 0.6);
+    const px = -D.d.x * (D.stop + 0.6) + D.r.x * (D.W + 0.6), pz = -D.d.z * (D.stop + 0.6) + D.r.z * (D.W + 0.6);
     const g = [];
     g.push(CY(0.13, 0.17, 6.2, 8, '#2e3138', 0, 3.1, 0));
-    const armLen = W + 0.6 - 2.6;
+    const armLen = D.W + 0.6 - 2.6;
     // arm along -r
     const ax = -D.r.x * armLen / 2, az = -D.r.z * armLen / 2;
     g.push(B(Math.abs(D.r.x) > 0 ? armLen : 0.12, 0.12, Math.abs(D.r.z) > 0 ? armLen : 0.12, '#2e3138', ax, 6.0, az));
@@ -616,15 +623,16 @@ DIRS.forEach((D, di) => LANES.forEach((off, li) => LANE_LIST.push({ D, di, li, o
   }
   const sigMesh = vcMesh(merge(sigGeo)); scene.add(sigMesh); SIGPICK.push(sigMesh);
 }
-const CYCLE = 32; // NS green 11 · yellow 3 · all-red 2 · EW green 11 · yellow 3 · all-red 2
+const NS_G = 14, EW_G = 16, YEL = 3, ALLRED = 2;
+const NS_END = NS_G + YEL + ALLRED, CYCLE = NS_END + EW_G + YEL + ALLRED;   // avenue green 14 · yellow 3 · all-red 2 · street green 16 · yellow 3 · all-red 2
 let haywire = 0, haywireCause = null;
 function lightState(axis) {
   if (haywire > 0) return 'g';
   const t = lightClock % CYCLE;
-  if (axis === 'ns') return t < 11 ? 'g' : t < 14 ? 'y' : 'r';
-  return (t >= 16 && t < 27) ? 'g' : (t >= 27 && t < 30) ? 'y' : 'r';
+  if (axis === 'ns') return t < NS_G ? 'g' : t < NS_G + YEL ? 'y' : 'r';
+  return (t >= NS_END && t < NS_END + EW_G) ? 'g' : (t >= NS_END + EW_G && t < NS_END + EW_G + YEL) ? 'y' : 'r';
 }
-function greenLeft(axis) { const t = lightClock % CYCLE; return axis === 'ns' ? (t < 11 ? 11 - t : 0) : (t >= 16 && t < 27 ? 27 - t : 0); }
+function greenLeft(axis) { const t = lightClock % CYCLE; return axis === 'ns' ? (t < NS_G ? NS_G - t : 0) : (t >= NS_END && t < NS_END + EW_G ? NS_END + EW_G - t : 0); }
 function paintLights() {
   if (haywire > 0) { for (const ax of ['ns', 'ew']) for (const c of ['r', 'y', 'g']) lampMats[ax][c].emissiveIntensity = Math.random() < 0.45 ? 3.2 : 0.04; return; }
   for (const ax of ['ns', 'ew']) { const s = lightState(ax); for (const c of ['r', 'y', 'g']) lampMats[ax][c].emissiveIntensity = s === c ? 3.2 : 0.04; }
@@ -956,7 +964,7 @@ function makeCar(type, lane, s, opts = {}) {
   const c = {
     kind: 'car', id: 'car' + (++uid), type, T, name: (type === 'taxi' ? 'Taxi' : (CNAME[color] ? CNAME[color][0].toUpperCase() + CNAME[color].slice(1) + ' ' + T.label.toLowerCase() : T.label)), short: '', mesh, haz, body,
     hw: T.hw, hh: T.hh, hl: T.hl, dir: D.d, right: D.r, axis: D.axis, laneOffset: off, li: lane.li,
-    state: opts.parked ? 'parked' : 'drive', speed: opts.speed ?? rand(10, 13), maxSpeed: type === 'logtruck' ? 10 : rand(11, 14),
+    state: opts.parked ? 'parked' : 'drive', speed: opts.speed ?? rand(10, 13), maxSpeed: type === 'logtruck' ? D.vmax[0] - 1 : rand(...D.vmax),
     top: CABINS[type] ? CABINS[type][3] + CABINS[type][1] : T.hh, baseQuat: body.quaternion.clone(), cause: null, dmg: 0, reacted: new Set(), blind: 0, panic: 0, stuck: 0, hornCd: 0, smoke: false
   };
   c.short = c.name;
@@ -1247,14 +1255,14 @@ function laneClear(c, lateral, back, ahead) {
 function tryUturn(c, fwdRoom) {
   const p = c.body.position, dx = c.dir.x, dz = c.dir.z;
   const D2 = DIRS.find(D => D.d.x * dx + D.d.z * dz < -0.9);
-  const R = (c.laneOffset + LANES[0]) / 2;
+  const R = (c.laneOffset + AX[c.axis].lanes[0]) / 2;
   let backRoom = 30;
   for (const o of cars) {
     if (o === c || o.state === 'parked') continue;
     const ox = o.body.position.x - p.x, oz = o.body.position.z - p.z;
     const along = ox * dx + oz * dz, lat = o.body.position.x * c.right.x + o.body.position.z * c.right.z;
     if (lat < 0.6 && along > -12 && along < 35) return;                                  // oncoming side clear (drivers there also brake for us)
-    if (c.li === 1 && Math.abs(lat - c.laneOffset) > 1.5 && along > -12 && along < R + c.hl + 2) return; // from the outer lane, the inner lane must be open
+    if (c.li > 0 && Math.abs(lat - c.laneOffset) > 1.5 && along > -12 && along < R + c.hl + 2) return; // from the outer lane, the inner lane must be open
     if (Math.abs(lat - c.laneOffset) < 1.5 && along < 0) backRoom = Math.min(backRoom, -along - c.hl - o.hl);
   }
   for (const q of peds) if (q.active && q.state !== 'ride' && inRoad(q.pos.x, q.pos.z) && Math.hypot(q.pos.x - p.x, q.pos.z - p.z) < 12) return;
@@ -1282,7 +1290,7 @@ function uturnStep(c, dt) {
   if (M.t >= T) {
     const D = M.D2;
     c.dir = D.d; c.right = D.r; c.axis = D.axis; c.yaw = D.yaw; c.baseQuat.setFromEuler(0, D.yaw, 0);
-    c.laneOffset = LANES[0]; c.li = 0; c.speed = v; c.reacted.clear(); c.lightPlan = null; c.stillT = 0; c.mano = null; STATS.uturns++;
+    c.laneOffset = D.lanes[0]; c.li = 0; c.speed = v; c.reacted.clear(); c.lightPlan = null; c.stillT = 0; c.mano = null; STATS.uturns++;
     b.quaternion.setFromEuler(0, D.yaw, 0);
   }
 }
@@ -1290,7 +1298,7 @@ function boxBusy(axis) {
   for (const o of cars) {
     if (o.axis === axis || o.state !== 'drive') continue;
     const q = o.body.position;
-    if (Math.abs(q.x) < W + 2 && Math.abs(q.z) < W + 2) return true;
+    if (Math.abs(q.x) < WX + 2 && Math.abs(q.z) < WZ + 2) return true;
   }
   return false;
 }
@@ -1306,7 +1314,7 @@ function driveCar(c, dt) {
     if (s > EDGE + 14) removeCar(c);
     return;
   }
-  const b = c.body, p = b.position, v = c.speed;
+  const b = c.body, p = b.position, v = c.speed, STOP = AX[c.axis].stop;
   const s = p.x * c.dir.x + p.z * c.dir.z;
   const brakeMax = COND.rain ? 3.6 : 7.5, comfy = COND.rain ? 2.4 : 3.6;
   const need = (dist, vt = 0) => v <= vt ? 0 : dist <= 0.15 ? brakeMax * 2 : (v * v - vt * vt) / (2 * dist);
@@ -1331,7 +1339,7 @@ function driveCar(c, dt) {
         if (c.lightPlan === 'go' && v < 2) c.lightPlan = 'stop';
         if (c.lightPlan == null) {
           const canStop = need(toLine - 0.3) <= brakeMax * (c.persona === 'aggressive' ? 0.42 : 0.55);
-          const t = lightClock % CYCLE, left = (c.axis === 'ns' ? 16 - t : (t < 16 ? 16 - t : CYCLE - t)) - 0.6;   // yellow + all-red still to come
+          const t = lightClock % CYCLE, left = (c.axis === 'ns' ? NS_END - t : (t < NS_END ? NS_END - t : CYCLE - t)) - 0.6;   // yellow + all-red still to come
           const canClear = v > 1 && (toLine + 2 * STOP + 2 * c.hl + 4) / v < left;
           c.lightPlan = ls === 'r' || canStop || (!canClear && need(toLine - 0.3) <= brakeMax) ? 'stop' : 'go';
         }
@@ -1356,9 +1364,9 @@ function driveCar(c, dt) {
       // aggressive drivers pass slower cars when the other lane is open, away from the intersection
       if (aggro && sc.lead.speed < c.maxSpeed - 3 && sc.leadD < 22 && simTime > (c.nextPass || 0) && (s + c.hl < -STOP - 18 || s > STOP + 4) && s < EDGE - 20 && s > -EDGE + 25) {
         c.nextPass = simTime + 3;
-        const other = LANES[1 - c.li];
-        if (laneClear(c, other, -14, 16)) {
-          c.laneOffset = other; c.li = 1 - c.li; c.nextPass = simTime + 6; STATS.passes++;
+        const nb = [c.li - 1, c.li + 1].filter(i => i >= 0 && i < AX[c.axis].lanes.length), li2 = nb.find(i => laneClear(c, AX[c.axis].lanes[i], -14, 16));
+        if (li2 !== undefined) {
+          c.laneOffset = AX[c.axis].lanes[li2]; c.li = li2; c.nextPass = simTime + 6; STATS.passes++;
           if (Math.random() < 0.5) hornAt(c);
           if (Math.random() < 0.25 && simTime - (c.saidT || -9) > 8) { c.saidT = simTime; carSay(c, pick(AGGRO), true); }
         }
@@ -1390,9 +1398,9 @@ function driveCar(c, dt) {
         c.stuck += dt;
         if (c.stuck > 2.5) {
           c.stuck = 0;
-          const other = LANES[1 - c.li];
+          const LS = AX[c.axis].lanes, li2 = c.li > 0 ? c.li - 1 : c.li + 1, other = LS[Math.min(li2, LS.length - 1)];
           const clear = !cars.some(o => o !== c && o.state !== 'parked' && Math.abs((o.body.position.x - p.x) * c.dir.x + (o.body.position.z - p.z) * c.dir.z) < 9 && Math.abs((o.body.position.x * c.right.x + o.body.position.z * c.right.z) - other) < 1.6);
-          if (clear) { c.laneOffset = other; c.li = 1 - c.li; }
+          if (clear) { c.laneOffset = other; c.li = LS.indexOf(other); }
         }
       }
     }
@@ -1443,25 +1451,25 @@ function spawnTraffic(dt) {
   for (const L of LANE_LIST) {
     L.timer -= dt;
     if (L.timer > 0) continue;
-    L.timer = rand(1.8, 4.2);
-    if (driving > 30) continue;
+    L.timer = rand(1.8, 4.2) * L.D.spawn;
+    if (driving > 42) continue;
     const sx = -L.D.d.x * EDGE + L.D.r.x * L.off, sz = -L.D.d.z * EDGE + L.D.r.z * L.off;
     const gap = laneGap(L, sx, sz);
     if (gap < 14) continue;
     const r = Math.random();
-    makeCar(r < 0.36 ? 'taxi' : r < 0.7 ? 'sedan' : r < 0.88 ? 'suv' : 'van', L, -EDGE, { speed: Math.min(12, Math.max(0, (gap - 8) * 0.7)) });
+    makeCar(r < 0.36 ? 'taxi' : r < 0.7 ? 'sedan' : r < 0.88 ? 'suv' : 'van', L, -EDGE, { speed: Math.min(L.D.vmax[0], Math.max(0, (gap - 8) * 0.7)) });
   }
   logTruckTimer -= dt;
   if (logTruckTimer <= 0) {
     logTruckTimer = cats.some(k => k.tool.id === 'scissors' && !k.done && k.snip && k.snip.type === 'lane') ? rand(8, 12) : rand(13, 19);
-    let lane = LANE_LIST.filter(L => L.li === 1);
+    let lane = LANE_LIST.filter(L => L.curb);
     const sc = cats.find(k => k.tool.id === 'scissors' && !k.done && k.snip && k.snip.type === 'lane');
     if (sc) {
       lane = [...LANE_LIST].sort((a, b) => Math.abs(sc.pos.x * a.D.r.x + sc.pos.z * a.D.r.z - a.off) - Math.abs(sc.pos.x * b.D.r.x + sc.pos.z * b.D.r.z - b.off)).slice(0, 1);
     }
     const L = pick(lane);
     const sx = -L.D.d.x * EDGE + L.D.r.x * L.off, sz = -L.D.d.z * EDGE + L.D.r.z * L.off;
-    if (!cars.some(c => c.state !== 'parked' && Math.hypot(c.body.position.x - sx, c.body.position.z - sz) < 18)) makeCar('logtruck', L, -EDGE, { speed: 9 });
+    if (!cars.some(c => c.state !== 'parked' && Math.hypot(c.body.position.x - sx, c.body.position.z - sz) < 18)) makeCar('logtruck', L, -EDGE, { speed: L.D.vmax[0] - 3 });
     else logTruckTimer = 1.5;
   }
 }
@@ -1620,8 +1628,8 @@ function makePed(opts = {}) {
   peds.push(p);
   return p;
 }
-function armEnd(k, axis, o, far) { const [sx, sz] = CORNERS[k]; return axis === 'x' ? { x: sx * far, z: sz * (SWC + o) } : { x: sx * (SWC + o), z: sz * far }; }
-function cornerPt(k, o) { const [sx, sz] = CORNERS[k]; return { x: sx * (SWC + o), z: sz * (SWC + o) }; }
+function armEnd(k, axis, o, far) { const [sx, sz] = CORNERS[k]; return axis === 'x' ? { x: sx * (far + WX - WZ), z: sz * (SWZ + o) } : { x: sx * (SWX + o), z: sz * far }; }
+function cornerPt(k, o) { const [sx, sz] = CORNERS[k]; return { x: sx * (SWX + o), z: sz * (SWZ + o) }; }
 function makeTrip(p, initial) {
   let k = randi(0, 3); const o = p.offset;
   const far = initial ? 15 + Math.pow(Math.random(), 1.5) * 58 : EDGE + 2;
@@ -1633,27 +1641,27 @@ function makeTrip(p, initial) {
     const [sx, sz] = CORNERS[k];
     const across = last === 'ew' ? 'ns' : last === 'ns' ? 'ew' : (Math.random() < 0.5 ? 'ew' : 'ns');
     const oo = o * 0.6;
-    if (across === 'ew') { path.push({ x: sx * 9.5, z: sz * (SWC + oo), cross: 'ew' }, { x: -sx * 9.5, z: sz * (SWC + oo) }); k = CORNERS.findIndex(c => c[0] === -sx && c[1] === sz); }
-    else { path.push({ x: sx * (SWC + oo), z: sz * 9.5, cross: 'ns' }, { x: sx * (SWC + oo), z: -sz * 9.5 }); k = CORNERS.findIndex(c => c[0] === sx && c[1] === -sz); }
+    if (across === 'ew') { path.push({ x: sx * (WX + 0.6), z: sz * (SWZ + oo), cross: 'ew' }, { x: -sx * (WX + 0.6), z: sz * (SWZ + oo) }); k = CORNERS.findIndex(c => c[0] === -sx && c[1] === sz); }
+    else { path.push({ x: sx * (SWX + oo), z: sz * (WZ + 0.6), cross: 'ns' }, { x: sx * (SWX + oo), z: -sz * (WZ + 0.6) }); k = CORNERS.findIndex(c => c[0] === sx && c[1] === -sz); }
     path.push(cornerPt(k, o)); last = across;
   }
   path.push(armEnd(k, Math.random() < 0.5 ? 'x' : 'z', o, EDGE + 3));
   p.pos.set(start.x, 0.15, start.z); p.path = path; p.pi = 0; p.state = 'walk';
   p.heading = Math.atan2(path[0].x - start.x, path[0].z - start.z);
 }
-const BIKE_LAT = 6.3;   // between the right lane (a log truck's side is at 6.15) and the parked cars (their side is at 6.45)
+// bikes ride between the curb lane (a log truck's side is 0.15 m away) and the parked cars (their side is 0.15 m away): AX[axis].bike
 function startBikeRun(p, initial) {
-  const L = pick(LANE_LIST.filter(l => l.li === 1));
-  p.lane = L; p.s = initial ? rand(-70, 70) : -EDGE - rand(0, 10); p.lat = BIKE_LAT; p.state = 'ride'; p.redPlan = null; p.v = p.speed; p.around = false; p.stuckT = 0;
-  if (initial && Math.abs(p.s) < STOP + 4) p.s = -STOP - 8;
+  const L = pick(LANE_LIST.filter(l => l.curb));
+  p.lane = L; p.s = initial ? rand(-70, 70) : -EDGE - rand(0, 10); p.lat = L.D.bike; p.state = 'ride'; p.redPlan = null; p.v = p.speed; p.around = false; p.stuckT = 0;
+  if (initial && Math.abs(p.s) < L.D.stop + 4) p.s = -L.D.stop - 8;
   for (let n = 0; n < 6; n++) { const near = peds.some(q => q !== p && q.state === 'ride' && q.rider === 'bike' && q.lane === L && Math.abs(q.s - p.s) < 3); if (!near) break; p.s -= 4; }   // never spawn on top of another bike
   p.heading = L.D.yaw;
   p.pos.set(L.D.d.x * p.s + L.D.r.x * p.lat, 0, L.D.d.z * p.s + L.D.r.z * p.lat);
 }
 function rideBike(p, dt) {
-  const D = p.lane.D;
+  const D = p.lane.D, BIKE_LAT = D.bike;
   let target = p.speed;
-  const toLine = -STOP - (p.s + 0.9), ls = lightState(D.axis);
+  const toLine = -D.stop - (p.s + 0.9), ls = lightState(D.axis);
   if (ls === 'g') p.redPlan = null;
   else if (toLine > -0.5) {
     p.redPlan = 'stop';
@@ -1673,7 +1681,7 @@ function rideBike(p, dt) {
   if (!p.around && p.stuckT > 2.5 && bikeLaneOutClear(p, D)) { p.around = true; p.aroundTo = p.s + (blk ? blk.d : 3) + 7; say(p, pick(['Going around…', 'Ugh, seriously?', 'Excuse me!'])); }
   if (p.around) {
     if (p.lat > BIKE_LAT - 1.6) { target = Math.min(p.speed, 1.6); blk = null; }   // creeping out into the lane
-    if ((p.s > p.aroundTo || p.stuckT > 2.5) && !bikeBlockAt(p, D, BIKE_LAT)) { p.around = false; p.stuckT = 0; }   // past it, or stuck out here too: back to the bike line
+    if ((p.s > p.aroundTo || p.stuckT > 2.5) && !bikeBlockAt(p, D, D.bike)) { p.around = false; p.stuckT = 0; }   // past it, or stuck out here too: back to the bike line
   }
   if (blk) {
     target = Math.min(target, Math.max(0, blk.d - 1.1) * 1.6);
@@ -1698,6 +1706,7 @@ function rideBike(p, dt) {
 }
 // is the traffic lane beside the bike strip clear of moving cars coming up behind (and just ahead)?
 function bikeLaneOutClear(p, D) {
+  const BIKE_LAT = D.bike;
   for (const c of cars) {
     const b = c.body, s = b.position.x * D.d.x + b.position.z * D.d.z, lat = b.position.x * D.r.x + b.position.z * D.r.z;
     if (lat < BIKE_LAT - 3.6 || lat > BIKE_LAT - 0.6) continue;
@@ -1809,16 +1818,16 @@ function moveDir(p, hx, hz, sp, dt) {
 // is a moving car close to this crosswalk? (people look before they step out)
 function crosswalkClear(wp) {
   const alongAve = wp.cross === 'ew';            // crossing the avenue: watch cars moving along z
-  const cx = alongAve ? 0 : Math.sign(wp.x) * SWC, cz = alongAve ? Math.sign(wp.z) * SWC : 0;
+  const cx = alongAve ? 0 : Math.sign(wp.x) * SWX, cz = alongAve ? Math.sign(wp.z) * SWZ : 0;
   for (const c of cars) {
     if (c.state === 'parked') continue;
     const q = c.body.position, sp = Math.hypot(c.body.velocity.x, c.body.velocity.z);
     if (sp < 2) continue;
-    if (alongAve ? (Math.abs(q.x) < W && Math.abs(q.z - cz) < 16) : (Math.abs(q.z) < W && Math.abs(q.x - cx) < 16)) return false;
+    if (alongAve ? (Math.abs(q.x) < WX && Math.abs(q.z - cz) < 20) : (Math.abs(q.z) < WZ && Math.abs(q.x - cx) < 16)) return false;
   }
   return true;
 }
-function canWalk(axis) { return haywire > 0 || (lightState(axis) === 'g' && greenLeft(axis) > 7); }
+function canWalk(axis) { return haywire > 0 || (lightState(axis) === 'g' && greenLeft(axis) > (axis === 'ew' ? 9.5 : 7)); }
 function updatePed(p, dt) {
   if (p.state === 'ragdoll' || !p.active) return;
   let amp = 1, arms = 0, armsZ = 0, rate = 7.5, bob = 0.04;
@@ -2273,7 +2282,7 @@ function activate(k) {
   } else if (id === 'golf') {
     const tgt = V3(k.pos.x, 1.35, k.pos.z);
     const a = randi(0, 3) * Math.PI / 2 + rand(-0.12, 0.12);
-    const start = V3(Math.abs(tgt.x) < W ? tgt.x : 0, 16, Math.abs(tgt.z) < W ? tgt.z : 0);
+    const start = V3(Math.abs(tgt.x) < WX ? tgt.x : 0, 16, Math.abs(tgt.z) < WZ ? tgt.z : 0);
     start.x += Math.cos(a) * 40; start.z += Math.sin(a) * 40;
     if (inBuilding(start.x, start.z)) { start.set(tgt.x * 0.2 + Math.cos(a) * 40, 16, tgt.z * 0.2 + Math.sin(a) * 40); }
     const T = 1.2;
@@ -2707,11 +2716,11 @@ function updateSquirrel(k, dt) {
 
 /* ================= the no-brakes bus ================= */
 function launchBus(k) {
-  const x = k.pos.x, z = k.pos.z, onAve = Math.abs(x) < W, onSt = Math.abs(z) < W;
+  const x = k.pos.x, z = k.pos.z, onAve = Math.abs(x) < WX, onSt = Math.abs(z) < WZ;
   let D;
   if (onAve && (!onSt || Math.random() < 0.5)) D = DIRS.find(d => d.axis === 'ns' && Math.sign(d.r.x) === Math.sign(x || 1));
   else D = DIRS.find(d => d.axis === 'ew' && Math.sign(d.r.z) === Math.sign(z || 1));
-  const lat = Math.abs(D.axis === 'ns' ? x : z), L = LANE_LIST.find(l => l.D === D && l.li === (lat < 3.35 ? 0 : 1));
+  const lat = Math.abs(D.axis === 'ns' ? x : z), L = LANE_LIST.filter(l => l.D === D).sort((a, b) => Math.abs(a.off - lat) - Math.abs(b.off - lat))[0];
   const bus = makeCar('bus', L, -EDGE - 12, { speed: 13, persona: null });
   bus.noBrakes = true; give(bus, k.cause);
   if (k.mesh) dyn.remove(k.mesh);
@@ -2810,7 +2819,7 @@ function buildEnvironment() {
   // two scaffolds over the sidewalk, each with two workers and three paint buckets
   for (const [sx, sz, along] of [[1, 1, 'z'], [-1, -1, 'x']]) {
     const g = [], len = 8, c0 = 22;
-    const at = (o, y, out) => along === 'z' ? [sx * (BLD - out), y, sz * (c0 + o)] : [sx * (c0 + o), y, sz * (BLD - out)];
+    const at = (o, y, out) => along === 'z' ? [sx * (BLX - out), y, sz * (c0 + o)] : [sx * (c0 + o + WX - WZ), y, sz * (BLZ - out)];
     for (const o of [-len / 2, 0, len / 2]) for (const out of [0.25, 1.45]) { const [x, , z] = at(o, 0, out); g.push(CY(0.04, 0.04, 10, 6, '#8a8f99', x, 5, z)); }
     for (const y of [3.4, 6.6, 9.8]) {
       const [x, , z] = at(0, y, 0.85);
@@ -2842,8 +2851,8 @@ function buildEnvironment() {
   // window AC units on street-facing walls near the intersection
   for (let i = 0; i < 14; i++) {
     const sx = i % 2 ? 1 : -1, sz = (i >> 1) % 2 ? 1 : -1, onAve = i % 4 < 2;
-    const along = rand(17, 44), x = onAve ? sx * (BLD - 0.3) : sx * along, z = onAve ? sz * along : sz * (BLD - 0.3);
-    const top = bldgTop(onAve ? sx * (BLD + 0.8) : x, onAve ? z : sz * (BLD + 0.8));
+    const along = rand(17, 44), x = onAve ? sx * (BLX - 0.3) : sx * (along + WX - WZ), z = onAve ? sz * along : sz * (BLZ - 0.3);
+    const top = bldgTop(onAve ? sx * (BLX + 0.8) : x, onAve ? z : sz * (BLZ + 0.8));
     if (top < 8) continue;
     const y = 4.6 + Math.floor(rand(0, Math.min(4, (top - 6) / 2.6))) * 2.6;
     const m = vcMesh(merge([B(0.72, 0.46, 0.56, '#d8d8d4', 0, 0, 0), B(0.6, 0.05, 0.02, '#8a8a86', 0, 0.06, 0.29), B(0.6, 0.05, 0.02, '#8a8a86', 0, -0.06, 0.29), B(0.6, 0.05, 0.02, '#8a8a86', 0, -0.16, 0.29), B(0.06, 0.06, 0.5, '#555', 0.3, -0.27, -0.05), B(0.06, 0.06, 0.5, '#555', -0.3, -0.27, -0.05)]));
@@ -2858,16 +2867,16 @@ function buildEnvironment() {
     ENV.nests.push({ mesh: m, tree: t, pos0: m.position.clone(), used: false, id: 'nest' + (++uid) });
   }
   // a tower crane on the corner rooftop south-west of the intersection, its wrecking ball tethered back over the avenue
-  const mx = -20, mz = 34, roof = bldgTop(mx, mz) || 18, topY = Math.max(roof + 13, 33);
+  const mx = -(BLX + 3.5), mz = 34, roof = bldgTop(mx, mz) || 18, topY = Math.max(roof + 13, 33);
   const cg = [];
   cg.push(B(1.2, topY - roof, 1.2, '#f2b705', mx, roof + (topY - roof) / 2, mz));
   for (let y = roof + 1; y < topY; y += 1.6) cg.push(B(1.26, 0.08, 1.26, '#c99500', mx, y, mz));
-  cg.push(B(25, 0.9, 0.9, '#f2b705', mx + 7.5, topY + 0.45, mz), B(2.2, 1.6, 1.6, '#555b66', mx - 4.2, topY - 0.4, mz), B(1.6, 1.5, 1.4, '#e8e8e8', mx + 1.2, topY - 0.9, mz), CO(0.9, 3, 4, '#f2b705', mx, topY + 2.4, mz));
+  cg.push(B(-mx + 5, 0.9, 0.9, '#f2b705', (mx - 3.3) / 2 + 2.5, topY + 0.45, mz), B(2.2, 1.6, 1.6, '#555b66', mx - 4.2, topY - 0.4, mz), B(1.6, 1.5, 1.4, '#e8e8e8', mx + 1.2, topY - 0.9, mz), CO(0.9, 3, 4, '#f2b705', mx, topY + 2.4, mz));
   const cm = vcMesh(merge(cg)); scene.add(cm);
   const anchor = V3(-3.3, topY - 0.3, mz), L = anchor.y - 1.5, ang = Math.PI / 4;
   const start = V3(anchor.x, anchor.y - L * Math.cos(ang), anchor.z + L * Math.sin(ang));
   const ball = vcMesh(merge([IC(1.0, 1, '#2b2d33', 0, 0, 0), CY(0.12, 0.12, 0.4, 6, '#444', 0, 1.1, 0)])); ball.position.copy(start); scene.add(ball);
-  const bollard = V3(-10.2, 0.15, start.z);
+  const bollard = V3(-(WX + 1.3), 0.15, start.z);
   const bm = vcMesh(merge([CY(0.22, 0.26, 1.0, 8, '#ffb703', 0, 0.5, 0), B(0.5, 0.1, 0.5, '#333', 0, 0.05, 0)])); bm.position.copy(bollard); scene.add(bm);
   const bb = staticBox(0.25, 0.5, 0.25, bollard.x, 0.65, bollard.z, { kind: 'bollard', id: 'bollard' });
   const lineMat = new THREE.LineBasicMaterial({ color: '#1a1a1a' });
@@ -3211,32 +3220,32 @@ function populate() {
   envTrack();
   for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
     for (const d of [22, 40, 58, 76]) {
-      makeProp('lamp', sx * d, sz * (W + 0.6), sz > 0 ? Math.PI : 0);
-      makeProp('lamp', sx * (W + 0.6), sz * d, -sx * Math.PI / 2);
+      makeProp('lamp', sx * (d + WX - WZ), sz * (WZ + 0.6), sz > 0 ? Math.PI : 0);
+      makeProp('lamp', sx * (WX + 0.6), sz * d, -sx * Math.PI / 2);
     }
-    makeProp('hydrant', sx * (W + 0.7), sz * 17.5);
-    makeProp('hydrant', sx * 28, sz * (W + 0.7));
-    makeProp('trash', sx * 13.3, sz * 16.5);
-    makeProp('trash', sx * 16.5, sz * 13.3);
-    makeProp('news', sx * 13.3, sz * 19);
+    makeProp('hydrant', sx * (WX + 0.7), sz * (WZ + 8.6));
+    makeProp('hydrant', sx * (WX + 19.1), sz * (WZ + 0.7));
+    makeProp('trash', sx * (WX + 4.4), sz * (WZ + 7.6));
+    makeProp('trash', sx * (WX + 7.6), sz * (WZ + 4.4));
+    makeProp('news', sx * (WX + 4.4), sz * (WZ + 10.1));
   }
-  makeProp('cart', 19.5, -12.6, 0);
-  makeProp('cart', -12.6, 21, Math.PI / 2);
+  makeProp('cart', WX + 10.6, -(WZ + 3.7), 0);
+  makeProp('cart', -(WX + 3.7), WZ + 12.1, Math.PI / 2);
   // parked cars
-  for (const L of LANE_LIST.filter(l => l.li === 1)) {
+  for (const L of LANE_LIST.filter(l => l.curb)) {
     for (const sgn of [-1, 1]) for (let s = 26; s < 66; s += 7.5) {
       if (Math.random() > 0.55) continue;
-      makeCar(pick(['sedan', 'sedan', 'taxi', 'suv']), L, sgn * s, { parked: true, offset: PARK, speed: 0 });
+      makeCar(pick(['sedan', 'sedan', 'taxi', 'suv']), L, sgn * (s + L.D.Wc - WZ), { parked: true, offset: L.D.park, speed: 0 });
     }
   }
   // moving traffic
   for (const L of LANE_LIST) {
     let s = -75 + rand(0, 12);
     while (s < 70) {
-      if (s < -STOP - 3 || s > STOP + 2) {
+      if (s < -L.D.stop - 3 || s > L.D.stop + 2) {
         const red = lightState(L.D.axis) !== 'g';
         const r = Math.random();
-        makeCar(r < 0.36 ? 'taxi' : r < 0.7 ? 'sedan' : r < 0.88 ? 'suv' : 'van', L, s, { speed: red && s < -STOP ? 0 : rand(9, 12) });
+        makeCar(r < 0.36 ? 'taxi' : r < 0.7 ? 'sedan' : r < 0.88 ? 'suv' : 'van', L, s, { speed: red && s < -L.D.stop ? 0 : rand(L.D.vmax[0] - 3, L.D.vmax[0]) });
       }
       s += rand(17, 30);
     }
