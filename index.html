@@ -106,6 +106,10 @@ button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
 #reelCap .m{font:700 clamp(16px,2vw,24px) var(--mono);color:var(--gold);margin-top:6px}
 #reelCap .m span{color:var(--red);margin-left:10px}
 #reelRec{position:absolute;right:max(16px,4vw);top:calc(11vh + 16px);font:700 12px var(--mono);color:var(--red);letter-spacing:.1em}
+#reelCtl{position:absolute;left:max(16px,4vw);top:calc(11vh + 12px);display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:calc(100% - 140px)}
+#reelCtl button{pointer-events:auto;padding:8px 13px;border-radius:99px;color:var(--fg);cursor:pointer;font:600 12px var(--body)}
+#reelCtl button[hidden]{display:none}
+#reelHint{font:600 11px var(--body);color:var(--dim);letter-spacing:.04em;transition:opacity .4s}
 #skip{position:absolute;right:max(16px,4vw);bottom:calc(11vh + 18px);pointer-events:auto;padding:9px 14px;border-radius:99px;color:var(--fg);cursor:pointer;font:600 12px var(--body)}
 #flash{position:fixed;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
 
@@ -211,6 +215,7 @@ button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
   <div id="reelTitle"></div>
   <div id="reelCap"></div>
   <div id="reelRec">● REPLAY</div>
+  <div id="reelCtl"><button id="reelPause" class="panel">❚❚ Pause</button><button id="reelAuto" class="panel" hidden>🎥 Auto camera</button><span id="reelHint">Drag to look around · scroll or pinch to zoom</span></div>
   <button id="skip" class="panel">Skip to claim ›</button>
 </div>
 <div id="flash"></div>
@@ -3718,6 +3723,7 @@ window.addEventListener('keydown', e => {
   if (e.key === 'Escape') selectTool(null);
   if ((e.key === 'p' || e.key === 'P') && phase === 'recon') togglePause();
   if (e.key === ' ' && phase === 'recon' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); release(); }
+  if (e.key === ' ' && phase === 'reel') { e.preventDefault(); reelTogglePause(); }
 });
 cv.addEventListener('contextmenu', e => { if (selTool) { e.preventDefault(); selectTool(null); } });
 function afterPlace() { if (selTool && fate < selTool.cost) selectTool(null); }
@@ -3845,7 +3851,39 @@ function endRun() {
 }
 
 /* ================= replay reel ================= */
-const R = { segs: [], si: 0, t: 0, mode: '', timer: 0, cam: V3(), look: V3(), a: 0, title: '', total: 0 };
+const R = { segs: [], si: 0, t: 0, mode: '', timer: 0, cam: V3(), look: V3(), a: 0, title: '', total: 0, free: false, paused: false };
+// During the replay the player can grab the camera: dragging, scrolling or pinching takes over from the auto director.
+// The free camera keeps orbiting around the action and follows each cut to the next moment, keeping the player's angle.
+function reelCamOn() {
+  R.free = false; R.paused = false;
+  controls.enabled = false;              // switched on once the first shot starts (the title card flies its own camera)
+  controls.minDistance = 2.5; controls.maxPolarAngle = 1.48; controls.maxDistance = 90;
+  $('#reelAuto').hidden = true; $('#reelPause').textContent = '❚❚ Pause'; $('#reelHint').style.opacity = 1; $('#reelCtl').style.visibility = 'hidden';
+}
+function reelCamOff() {
+  R.free = false; R.paused = false;
+  controls.minDistance = 9; controls.maxPolarAngle = 1.36; controls.maxDistance = 140;
+}
+function reelGoFree() {
+  if (R.free) return;
+  R.free = true;
+  controls.target.set(R.look.x, 1, R.look.z);
+  $('#reelAuto').hidden = false; $('#reelHint').style.opacity = 0;
+}
+function reelGoAuto() {
+  if (!R.free) return;
+  R.free = false;
+  const seg = R.segs[R.si]; if (seg) { Object.assign(R, pickShot(seg.pos)); R.look.set(controls.target.x, 1, controls.target.z); }
+  $('#reelAuto').hidden = true;
+}
+function reelTogglePause() {
+  if (phase !== 'reel' || R.mode !== 'seg') return;
+  R.paused = !R.paused;
+  $('#reelPause').textContent = R.paused ? '▶ Play' : '❚❚ Pause';
+}
+controls.addEventListener('start', () => { if (phase === 'reel' && R.mode === 'seg') reelGoFree(); });
+$('#reelAuto').onclick = reelGoAuto;
+$('#reelPause').onclick = reelTogglePause;
 function buildReel() {
   const evs = EVENTS.filter(e => e.amount > 0).sort((a, b) => a.t - b.t);
   const clusters = [];
@@ -3882,7 +3920,7 @@ function startReel() {
   for (const k of cats) if (k.trailLine) scene.remove(k.trailLine);
   if (boltObj) { scene.remove(boltObj); boltObj = null; }
   emitters.length = 0;
-  controls.enabled = false;
+  reelCamOn();
   const tool = topCatalystName();
   R.title = tool ? 'THE ' + tool.name.toUpperCase() : 'ACT OF GOD';
   R.si = 0; R.mode = 'title'; R.titleStart = true; R.timer = 2.8; R.t = R.segs[0].t0; R.fxi = 0; R.a = rand(0, Math.PI * 2);
@@ -3951,14 +3989,30 @@ function updateReel(dt) {
     if (camBlocked(camera.position, V3(p.x, 1, p.z))) camera.position.copy(R.cam);
     camera.lookAt(R.look.lerp(p, 0.1));
     $('#reelTitle').style.opacity = clamp(R.timer / 0.6, 0, 1);
-    if (R.timer <= 0) { R.mode = 'seg'; R.t = seg.t0; R.segStart = true; setCaption(seg); cut(); R.fxi = REC.fx.findIndex(f => f.t >= seg.t0); }
+    if (R.timer <= 0) { R.mode = 'seg'; R.t = seg.t0; R.segStart = true; setCaption(seg); cut(); R.fxi = REC.fx.findIndex(f => f.t >= seg.t0); controls.enabled = true; $('#reelCtl').style.visibility = ''; }
   } else if (R.mode === 'seg') {
     const slow = R.t > seg.peak - 0.35 && R.t < seg.peak + 0.9;
     const prevT = R.t;
-    R.t += dt * (slow ? 0.3 : 1);
+    if (!R.paused) R.t += dt * (slow ? 0.3 : 1);
     applyFrame(R.t);
     for (const f of REC.fx) if (f.t > prevT && f.t <= R.t) replayFx(f);
     const p = seg.pos;
+    if (R.free) {
+      // the player's camera: on a cut, carry it (same angle and distance) over to the next moment
+      if (R.segStart) {
+        R.segStart = false;
+        const dx = p.x - controls.target.x, dz = p.z - controls.target.z;
+        controls.target.set(p.x, 1, p.z); camera.position.x += dx; camera.position.z += dz;
+      }
+      controls.update();
+      // never inside a building or under the street
+      for (let k = 0; k < 60 && inBldg(camera.position.x, camera.position.y, camera.position.z, 0.4); k++) camera.position.y += 0.5;
+      if (camera.position.y < 0.6) camera.position.y = 0.6;
+      R.look.set(controls.target.x, 1, controls.target.z);
+      if (!R.paused && R.t >= seg.t1) reelNextSeg();
+      updateParticles(dt);
+      return;
+    }
     if (R.segStart) { R.segStart = false; Object.assign(R, pickShot(p)); camera.position.set(p.x + Math.cos(R.a) * R.dist, R.h, p.z + Math.sin(R.a) * R.dist); R.look.copy(p); }
     // orbit slowly, but never into or behind a building: hold the angle, and rise if the view is blocked
     const look = V3(p.x, 1, p.z), na = R.a + dt * 0.22;
@@ -3968,17 +4022,23 @@ function updateReel(dt) {
     camera.position.lerp(R.cam, 0.1);
     if (camBlocked(camera.position, look)) camera.position.copy(R.cam);
     R.look.lerp(p, 0.1); camera.lookAt(R.look.x, 1, R.look.z);
-    if (R.t >= seg.t1) {
-      R.si++;
-      if (R.si >= R.segs.length) { R.mode = 'outro'; R.timer = 3.2; $('#reelCap').innerHTML = ''; $('#reelTitle').style.opacity = 1; $('#reelTitle').innerHTML = `<small>TOTAL DAMAGES</small>$${fmt(total)}`; cut(); }
-      else { R.segStart = true; R.t = R.segs[R.si].t0; setCaption(R.segs[R.si]); cut(); }
-    }
+    controls.target.set(R.look.x, 1, R.look.z);   // so grabbing the camera starts from exactly this view
+    if (!R.paused && R.t >= seg.t1) reelNextSeg();
   } else if (R.mode === 'outro') {
     R.timer -= dt;
     R.cam.set(camera.position.x, camera.position.y + dt * 4, camera.position.z); if (!inBldg(R.cam.x, R.cam.y, R.cam.z)) camera.position.copy(R.cam); camera.lookAt(R.look);
     if (R.timer <= 0) showReport();
   }
   updateParticles(dt);
+}
+function reelNextSeg() {
+  R.si++;
+  if (R.si >= R.segs.length) {
+    R.mode = 'outro'; R.timer = 3.2; controls.enabled = false; $('#reelCtl').style.visibility = 'hidden';
+    if (R.free) { R.free = false; R.look.set(controls.target.x, 1, controls.target.z); }
+    $('#reelCap').innerHTML = ''; $('#reelTitle').style.opacity = 1; $('#reelTitle').innerHTML = `<small>TOTAL DAMAGES</small>$${fmt(total)}`; cut();
+  }
+  else { R.segStart = true; R.t = R.segs[R.si].t0; setCaption(R.segs[R.si]); cut(); }
 }
 function setCaption(seg) {
   const c = seg.c, tl = c.top.t;
@@ -4000,6 +4060,7 @@ $('#skip').onclick = () => showReport();
 function rating(t) { return t < 1000 ? 'Mild Inconvenience' : t < 25000 ? 'Fender Bender' : t < 100000 ? 'Local News at Six' : t < 300000 ? 'Trending Locally' : t < 750000 ? 'Viral Disaster' : 'Act of God'; }
 function showReport() {
   phase = 'report';
+  controls.enabled = false; reelCamOff();
   $('#reel').hidden = true;
   const spent = cats.reduce((a, k) => a + k.tool.cost, 0) + CONDS.reduce((a, c) => a + (COND[c.id] ? c.cost : 0), 0);
   const tool = topCatalystName();
@@ -4036,7 +4097,7 @@ function showReport() {
   $('#claim').innerHTML = html;
   $('#report').hidden = false;
   $('#again').onclick = () => { $('#report').hidden = true; newRound(); };
-  const rw = $('#rewatch'); if (rw) rw.onclick = () => { $('#report').hidden = true; phase = 'reel'; R.si = 0; R.mode = 'title'; R.titleStart = true; R.timer = 2.4; R.t = R.segs[0].t0; applyFrame(R.t); $('#reelTitle').innerHTML = `<small>A CATALYST PRODUCTION</small>${esc(R.title)}`; $('#reelTitle').style.opacity = 1; $('#reelCap').innerHTML = ''; $('#reel').hidden = false; };
+  const rw = $('#rewatch'); if (rw) rw.onclick = () => { $('#report').hidden = true; reelCamOn(); phase = 'reel'; R.si = 0; R.mode = 'title'; R.titleStart = true; R.timer = 2.4; R.t = R.segs[0].t0; applyFrame(R.t); $('#reelTitle').innerHTML = `<small>A CATALYST PRODUCTION</small>${esc(R.title)}`; $('#reelTitle').style.opacity = 1; $('#reelCap').innerHTML = ''; $('#reel').hidden = false; };
 }
 function newRound() {
   resetWorld();
